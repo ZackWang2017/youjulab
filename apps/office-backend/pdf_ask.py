@@ -8,7 +8,8 @@ from typing import Any
 
 import httpx
 
-from config import ROOT, mcp_remote_base
+from config import mcp_remote_base
+from skills import skill_template_path
 from model_runtime import model_configuration_error, model_configured, model_name
 from remote_auth import remote_token
 from assistant import iter_chat_events
@@ -206,9 +207,11 @@ def omit_empty_search_sections(content: str) -> str:
 
 
 def _pdf_ask_system(mode: str) -> str:
-    skill = (ROOT / "skills/pdf/SKILL.md").read_text()
-    common = ROOT / "skills/common/external-tools.md"
-    extra = common.read_text() if common.is_file() else ""
+    skill = skill_template_path("skills/pdf/SKILL.md").read_text()
+    try:
+        extra = skill_template_path("skills/common/external-tools.md").read_text()
+    except FileNotFoundError:
+        extra = ""
     if mode == "document":
         route = (
             "本轮是文档题。可以检索当前 PDF，并按需要调用 baidu_baike_search、"

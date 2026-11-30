@@ -53,7 +53,7 @@ export function bindScreenLockSettings(root: HTMLElement) {
     } catch (error) { note.textContent = error instanceof Error ? error.message : String(error); }
     finally { loading = false; save.disabled = !prefs; }
   };
-  root.querySelector('[data-settings-category="screen-lock"]')!.addEventListener('click', () => { void load(); });
+  root.querySelector('[data-settings-category="screen-lock"]')?.addEventListener('click', () => { void load(); });
   checkbox.addEventListener('change', fields);
   password.addEventListener('input', fields);
   save.disabled = true;

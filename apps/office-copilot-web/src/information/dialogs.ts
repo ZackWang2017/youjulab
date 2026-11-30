@@ -25,17 +25,13 @@ export function closeInformationDialogs() {
   });
 }
 
-export async function openGroupDialog(projectId: string, existing?: InformationGroup): Promise<InformationGroup | null> {
+export async function openGroupDialog(existing?: InformationGroup): Promise<InformationGroup | null> {
   const favorites = existing?.kind === 'favorites';
   const kinds: InformationKind[] = ['wechat', 'finance_api', 'finance_rss', 'holdings_announce'];
   const el = overlay(`<form class="name-dialog info-dialog info-dialog-group">
     <h2>${existing ? '编辑资讯组' : '新建资讯组'}</h2>
     <label class="field-label" for="info-name">名称</label>
     <input id="info-name" required maxlength="80" value="${esc(existing?.name || '')}" ${favorites ? 'readonly' : ''} placeholder="如：持仓公告、财经快讯">
-    <fieldset class="info-type-grid"><legend class="field-label">可见范围</legend>
-      <label><input type="radio" name="visibility" value="project" ${existing?.visibility !== 'user' && !favorites ? 'checked' : existing?.visibility === 'project' ? 'checked' : ''}><span>项目可见</span></label>
-      <label><input type="radio" name="visibility" value="user" ${existing?.visibility === 'user' || (favorites && !existing?.visibility) ? 'checked' : ''}><span>我可见</span></label>
-    </fieldset>
     <fieldset class="info-type-grid" ${favorites ? 'hidden' : ''}><legend class="field-label">类型</legend>
       ${kinds.map(kind => `<label><input type="radio" name="kind" value="${kind}" ${(!existing && kind === 'finance_api') || existing?.kind === kind ? 'checked' : ''} ${existing ? 'disabled' : ''}><span>${KIND_LABEL[kind]}</span></label>`).join('')}
     </fieldset>
@@ -94,11 +90,10 @@ export async function openGroupDialog(projectId: string, existing?: InformationG
       const name = nameInput.value.trim();
       if (!name) return;
       try {
-        const visibility = el.querySelector<HTMLInputElement>('input[name="visibility"]:checked')!.value as 'project' | 'user';
         const config = collectConfig(kind, fields, holdings);
         const saved = existing
-          ? await informationApi.update(existing.id, favorites ? { visibility } : { name, config, visibility })
-          : await informationApi.create({ project_id: projectId, name, kind, config, visibility });
+          ? await informationApi.update(existing.id, favorites ? {} : { name, config })
+          : await informationApi.create({ name, kind, config });
         finish(saved);
       } catch (err) {
         showError(err instanceof Error ? err.message : String(err));

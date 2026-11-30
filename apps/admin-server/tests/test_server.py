@@ -146,6 +146,37 @@ class ReleaseServerTests(unittest.TestCase):
         self.assertEqual(list(self.settings.files.glob('*')),[])
         self.assertEqual(self.client.get('/api/v1/releases/latest?platform=win32&arch=arm64').status_code,400)
 
+    def test_ajax_upload_success_and_readable_errors(self):
+        csrf = self.login()
+        self.repo.create('1.0.0', 'notes', False)
+        headers = {'Accept': 'application/json'}
+        data = dict(csrf=csrf, platform='win32', arch='x64')
+        result = self.client.post('/admin/upload/release', headers=headers, data=data,
+                                  files={'package': ('windows.exe', b'MZ-test')})
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json()['ok'])
+        self.assertEqual(self.repo.rows[0]['artifacts'][0]['platform'], 'win32')
+        wrong = self.client.post('/admin/upload/release', headers=headers,
+                                data={**data, 'platform': 'darwin'}, files={'package': ('windows.exe', b'MZ')})
+        self.assertEqual(wrong.status_code, 400)
+        self.assertIn('DMG', wrong.json()['error'])
+        denied = self.client.post('/admin/upload/release', headers=headers,
+                                 data={**data, 'csrf': 'expired'}, files={'package': ('windows.exe', b'MZ')})
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn('验证', denied.json()['detail'])
+        self.assertIn('上传成功', self.client.get('/admin?uploaded=1').text)
+
+    def test_ajax_storage_failure_is_reported_and_partial_files_removed(self):
+        csrf = self.login()
+        self.repo.create('1.0.0', 'notes', False)
+        with patch.object(self.repo, 'add_artifact', side_effect=RuntimeError('database unavailable')):
+            with self.assertLogs('admin-server', level='ERROR'):
+                result = self.client.post('/admin/upload/release', headers={'Accept': 'application/json'},
+                    data=dict(csrf=csrf, platform='win32', arch='x64'), files={'package': ('win.exe', b'MZ')})
+        self.assertEqual(result.status_code, 500)
+        self.assertIn('保存失败', result.json()['error'])
+        self.assertEqual(list(self.settings.files.iterdir()), [])
+
     def test_repository_mutations_take_transaction_lock(self):
         connection=MagicMock()
         connection.execute.return_value.fetchone.return_value={'status':'draft'}

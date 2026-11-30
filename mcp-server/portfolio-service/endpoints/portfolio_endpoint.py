@@ -12,6 +12,7 @@ from datetime import time as time_t
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+import backtest_service as backtests
 import market_sync_service as sync
 import portfolio_service as service
 from portfolio_service import PortfolioError
@@ -123,8 +124,10 @@ def register_routes(app, cors_headers: dict[str, str]) -> None:
         owner = _owner(request)
         if request.method == "POST":
             body = await _body(request)
-            return service.create_portfolio(owner, str(body.get("name") or ""))
-        return {"portfolios": service.list_portfolios(owner)}
+            kind = service.normalize_kind(str(body.get("kind") or "holding"))
+            return service.create_portfolio(owner, str(body.get("name") or ""), kind)
+        kind = service.normalize_kind(request.query_params.get("kind"))
+        return {"kind": kind, "portfolios": service.list_portfolios(owner, kind)}
 
     @_handler
     async def portfolio_item(request: Request):
@@ -220,6 +223,53 @@ def register_routes(app, cors_headers: dict[str, str]) -> None:
         force = (request.query_params.get("force") or "1") != "0"
         return await asyncio.to_thread(scheduler.run_task, name, force=force)
 
+    @_handler
+    async def quotes(request: Request):
+        _owner(request)
+        raw = request.query_params.get("tickers") or ""
+        tickers = [part.strip() for part in raw.split(",") if part.strip()]
+        return await asyncio.to_thread(service.quote_prices, tickers)
+
+    @_handler
+    async def basket(request: Request):
+        owner = _owner(request)
+        pid = _int(request.path_params["pid"], "组合 id")
+        body = await _body(request)
+        return await asyncio.to_thread(service.open_basket, owner, pid, body)
+
+    @_handler
+    async def backtest_list(request: Request):
+        owner = _owner(request)
+        pid = _int(request.path_params["pid"], "组合 id")
+        return await asyncio.to_thread(backtests.list_backtests, owner, pid)
+
+    @_handler
+    async def backtest_create(request: Request):
+        owner = _owner(request)
+        pid = _int(request.path_params["pid"], "组合 id")
+        body = await _body(request)
+        return await asyncio.to_thread(backtests.create_backtest, owner, pid, body)
+
+    @_handler
+    async def backtest_run(request: Request):
+        owner = _owner(request)
+        pid = _int(request.path_params["pid"], "组合 id")
+        bid = _int(request.path_params["bid"], "回测 id")
+        return await asyncio.to_thread(backtests.run_backtest, owner, pid, bid)
+
+    @_handler
+    async def backtest_delete(request: Request):
+        owner = _owner(request)
+        pid = _int(request.path_params["pid"], "组合 id")
+        bid = _int(request.path_params["bid"], "回测 id")
+        return await asyncio.to_thread(backtests.delete_saved, owner, pid, bid)
+
+    app.add_route("/api/portfolio/quotes", quotes, methods=["GET", "OPTIONS"])
+    app.add_route("/api/portfolio/portfolios/{pid}/backtests", backtest_list, methods=["GET", "OPTIONS"])
+    app.add_route("/api/portfolio/portfolios/{pid}/backtests", backtest_create, methods=["POST", "OPTIONS"])
+    app.add_route("/api/portfolio/portfolios/{pid}/backtests/{bid}", backtest_run, methods=["GET", "OPTIONS"])
+    app.add_route("/api/portfolio/portfolios/{pid}/backtests/{bid}", backtest_delete, methods=["DELETE", "OPTIONS"])
+    app.add_route("/api/portfolio/portfolios/{pid}/basket", basket, methods=["POST", "OPTIONS"])
     app.add_route("/api/portfolio/portfolios", portfolios, methods=["GET", "POST", "OPTIONS"])
     app.add_route("/api/portfolio/portfolios/{pid}", portfolio_item, methods=["PUT", "DELETE", "OPTIONS"])
     app.add_route("/api/portfolio/portfolios/{pid}/holdings", holdings, methods=["GET", "POST", "OPTIONS"])

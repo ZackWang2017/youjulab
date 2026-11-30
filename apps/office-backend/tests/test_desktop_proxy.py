@@ -27,6 +27,8 @@ class DesktopProxyTests(unittest.TestCase):
             self.assertEqual(dict(seen[0].headers)[b'authorization'], b'Bearer test')
             self.assertNotIn(b'origin', dict(seen[0].headers))
             self.assertEqual(client.get('/desktop-mcp/api/account/health', headers={'Origin': 'https://evil.example'}).status_code, 403)
+            self.assertEqual(client.get('/desktop-mcp/api/account/model-credentials', headers={'Origin': 'http://127.0.0.1:8100'}).status_code, 404)
+            self.assertEqual(len(seen), 1)
 
     def test_network_error_is_readable(self):
         class Pool:

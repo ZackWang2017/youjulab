@@ -58,11 +58,13 @@ CREATE TABLE IF NOT EXISTS financial_statements (
     report_period       report_period_enum NOT NULL,
     item_category       item_category_enum NOT NULL,
     source_item_name    VARCHAR(256) NOT NULL,
-    standard_item_name  VARCHAR(256) NOT NULL,
+    standard_item_name  VARCHAR(256) NOT NULL,      -- 冗余标准项目名称；未映射时同源名称
     source_value        NUMERIC(24, 6),
-    standard_value      NUMERIC(24, 6),
+    standard_value      NUMERIC(24, 6),             -- 统一为元
     source_unit         VARCHAR(16),
     standard_unit       VARCHAR(16),
+    standard_item_code  VARCHAR(16),                -- 标准报表项目编号，见 financial_standard_items
+    currency            VARCHAR(8),                 -- 金额的币种：A 股、港股为 CNY（港股取人民币折算报表），美股为列报币种
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (

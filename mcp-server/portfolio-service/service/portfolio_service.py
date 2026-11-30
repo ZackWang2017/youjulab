@@ -13,7 +13,8 @@ import portfolio_repository as repo
 import manual_product_service as products
 from market_session import after_bell, last_closed_session_date, mark_price, session_in_progress
 from nav_service import (
-    MIN_RISK_OBSERVATIONS, DatedSeries, NavPoint, PricingContext, compute_nav_series, previous_weekday, risk_metrics, xirr,
+    ANNUALIZE_AFTER_DAYS, MIN_RISK_OBSERVATIONS, DatedSeries, NavPoint, PricingContext,
+    annualize, book_cashflows, compute_nav_series, portfolio_return, previous_weekday, risk_metrics,
 )
 
 log = logging.getLogger("portfolio.service")
@@ -105,19 +106,30 @@ def is_cash_ticker(ticker: str) -> bool:
 # 组合
 # ---------------------------------------------------------------------------
 
-def list_portfolios(owner_id: str) -> list[dict]:
-    return [_json(row) for row in repo.list_portfolios(owner_id)]
+PORTFOLIO_KINDS = ("holding", "paper")
 
 
-def create_portfolio(owner_id: str, name: str) -> dict:
+def normalize_kind(value: str | None) -> str:
+    kind = (value or "holding").strip() or "holding"
+    if kind not in PORTFOLIO_KINDS:
+        raise PortfolioError("组合类型无效。")
+    return kind
+
+
+def list_portfolios(owner_id: str, kind: str = "holding") -> list[dict]:
+    return [_json(row) for row in repo.list_portfolios(owner_id, normalize_kind(kind))]
+
+
+def create_portfolio(owner_id: str, name: str, kind: str = "holding") -> dict:
     name = (name or "").strip()
+    kind = normalize_kind(kind)
     if not name:
         raise PortfolioError("组合名称不能为空。")
     if len(name) > 80:
         raise PortfolioError("组合名称最多 80 个字符。")
-    if len(repo.list_portfolios(owner_id)) >= MAX_PORTFOLIOS:
+    if len(repo.list_portfolios(owner_id, kind)) >= MAX_PORTFOLIOS:
         raise PortfolioError(f"最多创建 {MAX_PORTFOLIOS} 个组合。")
-    return _json(repo.create_portfolio(owner_id, name))
+    return _json(repo.create_portfolio(owner_id, name, kind=kind))
 
 
 def rename_portfolio(owner_id: str, portfolio_id: int, name: str) -> dict:
@@ -208,31 +220,104 @@ def _cash_holding(portfolio_id: int, currency: str, *, create: bool, when: datet
     )
 
 
-def _settle_cash(portfolio_id: int, currency: str, amount: Decimal, *, direction: str, when: datetime, note: str | None) -> None:
-    """买入扣现金（direction=out）/ 卖出入现金（direction=in），记一条内部结算流水。"""
-    holding = _cash_holding(portfolio_id, currency, create=direction == "in", when=when)
+def _fx_cross_rate(quote_currency: str, settle_currency: str) -> Decimal:
+    """1 单位报价币种可兑换多少结算币种（经人民币中间价交叉）。"""
+    quote = quote_currency.upper()
+    settle = settle_currency.upper()
+    if quote == settle:
+        return ONE
+    fx = market.get_fx_rates()
+    quote_cny = fx.rate_to_cny(quote)
+    settle_cny = fx.rate_to_cny(settle)
+    if quote_cny <= 0 or settle_cny <= 0:
+        raise PortfolioError(f"暂无 {quote}/{settle} 可用汇率，请稍后重试或改用同币种现金结算。")
+    return (quote_cny / settle_cny).quantize(Q6)
+
+
+def _settle_currency(body: dict | None, quote_currency: str) -> str:
+    raw = (body or {}).get("settle_currency")
+    settle = str(raw or quote_currency).strip().upper()
+    if settle not in market.CASH_CURRENCIES:
+        raise PortfolioError("结算币种仅支持 CNY、HKD、USD。")
+    return settle
+
+
+def _fx_note(
+    *,
+    quote_currency: str,
+    quote_amount: Decimal,
+    settle_currency: str,
+    settle_amount: Decimal,
+    rate: Decimal,
+    purpose: str | None,
+    note: str | None,
+) -> str:
+    text = (
+        f"换汇：{quote_amount.quantize(Q2)} {quote_currency} → {settle_amount.quantize(Q2)} {settle_currency}，"
+        f"汇率 1 {quote_currency} = {rate} {settle_currency}"
+    )
+    if purpose:
+        text = f"{text}；{purpose}"
+    if note:
+        text = f"{text}；{note}"
+    return text[:500]
+
+
+def _settle_cash(
+    portfolio_id: int,
+    quote_currency: str,
+    quote_amount: Decimal,
+    *,
+    direction: str,
+    when: datetime,
+    note: str | None,
+    settle_currency: str | None = None,
+    purpose: str | None = None,
+) -> None:
+    """用组合现金结算：同币种记 cash_in/out；异币种按当前汇率换汇并记 fx_in/fx_out。"""
+    quote = quote_currency.upper()
+    settle = (settle_currency or quote).upper()
+    if settle not in market.CASH_CURRENCIES:
+        raise PortfolioError("结算币种仅支持 CNY、HKD、USD。")
+    rate = _fx_cross_rate(quote, settle)
+    amount = (quote_amount * rate).quantize(Q6) if rate != ONE else quote_amount
+    holding = _cash_holding(portfolio_id, settle, create=direction == "in", when=when)
     if direction == "out":
         if not holding or Decimal(holding["shares"]) < amount:
             have = Decimal(holding["shares"]) if holding else ZERO
             raise PortfolioError(
-                f"{currency} 现金不足（现有 {have.quantize(Q2)}，需要 {amount.quantize(Q2)}）。请先存入现金，或取消「用组合现金结算」。"
+                f"{settle} 现金不足（现有 {have.quantize(Q2)}，需要 {amount.quantize(Q2)}）。"
+                f"请先存入现金，或更换结算币种 / 取消「用组合现金结算」。"
             )
         repo.update_holding(holding["id"], shares=Decimal(holding["shares"]) - amount)
     else:
         repo.update_holding(holding["id"], shares=Decimal(holding["shares"]) + amount)
+
+    cross = quote != settle
+    action = ("fx_out" if direction == "out" else "fx_in") if cross else ("cash_out" if direction == "out" else "cash_in")
     repo.insert_transaction(
         portfolio_id,
         {
             "holding_id": holding["id"],
             "ticker_code": holding["ticker_code"],
-            "currency": currency,
-            "action": "cash_out" if direction == "out" else "cash_in",
-            "price": ONE,
+            "currency": settle,
+            "action": action,
+            "price": rate if cross else ONE,
             "shares": amount,
             "amount": amount,
             "external_flow": ZERO,
             "occurred_at": when,
-            "note": note,
+            "note": _fx_note(
+                quote_currency=quote,
+                quote_amount=quote_amount,
+                settle_currency=settle,
+                settle_amount=amount,
+                rate=rate,
+                purpose=purpose,
+                note=note,
+            )
+            if cross
+            else note,
         },
     )
 
@@ -253,6 +338,135 @@ def buy(owner_id: str, portfolio_id: int, body: dict) -> dict:
     result = _buy(owner_id, portfolio_id, body)
     _refresh_nav_quietly(portfolio_id)
     return result
+
+
+RATIO_TOLERANCE = Decimal("0.0001")
+MAX_BASKET_LINES = 30
+
+
+def quote_prices(tickers: list[str]) -> dict:
+    """给组合建仓填「当前市价」。拿不到的价格为空，不报错。"""
+    cleaned: list[str] = []
+    for raw in tickers:
+        code, market_code = market.split_ticker(str(raw or ""))
+        if not code or market_code not in market.MARKET_NAMES or market_code == market.CASH_MARKET:
+            continue
+        ticker = f"{code}.{market_code}"
+        if ticker not in cleaned:
+            cleaned.append(ticker)
+    if len(cleaned) > MAX_BASKET_LINES:
+        raise PortfolioError(f"一次最多查询 {MAX_BASKET_LINES} 只。")
+    live = market.fetch_live_quotes(cleaned) if cleaned else {}
+    quotes = []
+    for ticker in cleaned:
+        code, market_code = market.split_ticker(ticker)
+        quote = live.get(ticker)
+        quotes.append({
+            "ticker_code": ticker,
+            "currency": market.currency_of(market_code, code),
+            "price": _json(quote.price) if quote else None,
+        })
+    return {"quotes": quotes}
+
+
+def _record_basket_cash(portfolio_id: int, signed_cny: Decimal, when: datetime) -> None:
+    """把建仓差额记入人民币现金。正数是存入，负数让现金余额降到零以下，留给手工调整。"""
+    holding = _cash_holding(portfolio_id, "CNY", create=True, when=when)
+    if holding is None:
+        raise PortfolioError("无法记入现金差额。")
+    balance = Decimal(holding["shares"]) + signed_cny
+    repo.update_holding(holding["id"], shares=balance)
+    magnitude = abs(signed_cny)
+    repo.insert_transaction(
+        portfolio_id,
+        {
+            "holding_id": holding["id"],
+            "ticker_code": holding["ticker_code"],
+            "currency": "CNY",
+            "action": "deposit" if signed_cny > 0 else "withdraw",
+            "price": ONE,
+            "shares": magnitude,
+            "amount": magnitude,
+            "external_flow": signed_cny,
+            "occurred_at": when,
+            "note": "组合建仓差额",
+        },
+    )
+
+
+def open_basket(owner_id: str, portfolio_id: int, body: dict) -> dict:
+    """模拟仓一次建仓。总金额是人民币；填写比例时数量＝总金额×比例÷汇率÷价格。
+
+    比例合计不是 1 时，差额（可正可负）记入人民币现金。每一行买入和这笔现金都进入流水。
+    """
+    portfolio = _portfolio(owner_id, portfolio_id)
+    if portfolio.get("kind") != "paper":
+        raise PortfolioError("组合建仓只用于模拟仓。")
+    total = _decimal(body.get("total"), "总金额")
+    lines = body.get("lines")
+    if not isinstance(lines, list) or not lines:
+        raise PortfolioError("请至少添加一只代码。")
+    if len(lines) > MAX_BASKET_LINES:
+        raise PortfolioError(f"一次最多 {MAX_BASKET_LINES} 只。")
+    when = _when(body.get("occurred_at"))
+    fx = market.get_fx_rates()
+    prepared: list[dict] = []
+    seen: set[str] = set()
+    for raw in lines:
+        if not isinstance(raw, dict):
+            raise PortfolioError("建仓明细格式无效。")
+        security = resolve_security(str(raw.get("ticker_code") or ""), raw.get("name"))
+        if security["market_code"] in {market.CASH_MARKET, *products.MARKETS}:
+            raise PortfolioError("组合建仓只支持证券代码。")
+        ticker = security["ticker_code"]
+        if ticker in seen:
+            raise PortfolioError(f"{ticker} 重复，请合并为一行。")
+        seen.add(ticker)
+        price = _decimal(raw.get("price"), "价格")
+        rate = fx.rate_to_cny(security["currency"])
+        if rate <= 0:
+            raise PortfolioError(f"缺少 {security['currency']} 汇率，无法按人民币总金额计算数量。")
+        basis = str(raw.get("basis") or "").strip()
+        ratio_raw = raw.get("ratio")
+        shares_raw = raw.get("shares")
+        use_ratio = basis == "ratio" or (basis != "shares" and ratio_raw not in (None, ""))
+        if use_ratio:
+            if ratio_raw in (None, ""):
+                raise PortfolioError(f"{ticker} 请填写资金比例。")
+            ratio = _decimal(ratio_raw, "资金比例")
+            shares = (total * ratio / rate / price).quantize(Q4, ROUND_HALF_UP)
+        else:
+            if shares_raw in (None, ""):
+                raise PortfolioError(f"{ticker} 请填写资金比例或数量。")
+            shares = _decimal(shares_raw, "数量")
+            ratio = shares * price * rate / total
+        if shares <= 0:
+            raise PortfolioError(f"{ticker} 计算出的数量过小。")
+        prepared.append({"security": security, "price": price, "shares": shares, "ratio": ratio})
+    ratio_sum = sum((item["ratio"] for item in prepared), ZERO)
+    cash_cny = (total * (ONE - ratio_sum)).quantize(Q2, ROUND_HALF_UP)
+    if abs(ratio_sum - ONE) <= RATIO_TOLERANCE:
+        cash_cny = ZERO
+    with repo.atomic_product(portfolio_id):
+        for item in prepared:
+            target = (item["ratio"] * Decimal("100")).quantize(Q2, ROUND_HALF_UP)
+            if target > Decimal("100"):
+                target = Decimal("100")
+            if target < ZERO:
+                target = ZERO
+            _buy(owner_id, portfolio_id, {
+                "ticker_code": item["security"]["ticker_code"],
+                "name": item["security"]["name"],
+                "price": format(item["price"], "f"),
+                "shares": format(item["shares"], "f"),
+                "occurred_at": when,
+                "note": "组合建仓",
+                "target_allocation_pct": format(target, "f"),
+            })
+        if cash_cny != 0:
+            _record_basket_cash(portfolio_id, cash_cny, when)
+    _refresh_nav_quietly(portfolio_id)
+    return {"ok": True, "count": len(prepared), "cash_cny": format(cash_cny.quantize(Q2), "f")}
 
 
 def transact(owner_id: str, portfolio_id: int, holding_id: int, body: dict) -> dict:
@@ -283,12 +497,24 @@ def _buy(owner_id: str, portfolio_id: int, body: dict) -> dict:
 
     settle = bool(body.get("settle_with_cash"))
     amount = price * shares
+    settle_ccy = _settle_currency(body, security["currency"]) if settle else security["currency"]
     if settle:
-        _settle_cash(portfolio_id, security["currency"], amount, direction="out", when=when, note=note)
+        _settle_cash(
+            portfolio_id,
+            security["currency"],
+            amount,
+            direction="out",
+            when=when,
+            note=note,
+            settle_currency=settle_ccy,
+            purpose=f"买入 {security['ticker_code']}",
+        )
     if existing:
         if target_pct is not None:
             repo.update_holding(existing["id"], target_allocation_pct=target_pct)
-        return _apply_security(portfolio_id, existing, "add", price, shares, when, note, settle)
+        return _apply_security(
+            portfolio_id, existing, "add", price, shares, when, note, settle, settle_currency=settle_ccy,
+        )
     holding = repo.insert_holding(
         portfolio_id,
         {**security, "shares": shares, "avg_cost": price, "target_allocation_pct": target_pct, "opened_at": when},
@@ -335,11 +561,23 @@ def _transact(owner_id: str, portfolio_id: int, holding_id: int, body: dict) -> 
     shares = _decimal(body.get("shares"), "数量")
     price = _decimal(body.get("price"), "价格")
     settle = bool(body.get("settle_with_cash"))
+    settle_ccy = _settle_currency(body, holding["currency"]) if settle else holding["currency"]
     if action == "add" and settle:
-        _settle_cash(portfolio_id, holding["currency"], price * shares, direction="out", when=when, note=note)
+        _settle_cash(
+            portfolio_id,
+            holding["currency"],
+            price * shares,
+            direction="out",
+            when=when,
+            note=note,
+            settle_currency=settle_ccy,
+            purpose=f"增持 {holding['ticker_code']}",
+        )
     if target_pct is not None:
         repo.update_holding(holding["id"], target_allocation_pct=target_pct)
-    return _apply_security(portfolio_id, holding, action, price, shares, when, note, settle)
+    return _apply_security(
+        portfolio_id, holding, action, price, shares, when, note, settle, settle_currency=settle_ccy,
+    )
 
 
 def _apply_dividend(portfolio_id: int, holding: dict, amount: Decimal, when: datetime, source_ticker: str | None, note: str | None) -> dict:
@@ -451,7 +689,18 @@ def _apply_cash(portfolio_id: int, holding: dict, action: str, amount: Decimal, 
     return _json(repo.get_holding(portfolio_id, holding["id"]))
 
 
-def _apply_security(portfolio_id: int, holding: dict, action: str, price: Decimal, shares: Decimal, when: datetime, note: str | None, settle: bool) -> dict:
+def _apply_security(
+    portfolio_id: int,
+    holding: dict,
+    action: str,
+    price: Decimal,
+    shares: Decimal,
+    when: datetime,
+    note: str | None,
+    settle: bool,
+    *,
+    settle_currency: str | None = None,
+) -> dict:
     if holding["status"] != "open":
         raise PortfolioError("持仓已清仓。")
     current = Decimal(holding["shares"])
@@ -474,7 +723,17 @@ def _apply_security(portfolio_id: int, holding: dict, action: str, price: Decima
         fields.update(shares=ZERO, status="closed", closed_at=when)
         flow = ZERO if settle else -amount
     if action in ("reduce", "close") and settle:
-        _settle_cash(portfolio_id, holding["currency"], amount, direction="in", when=when, note=note)
+        label = "减持" if action == "reduce" else "清仓"
+        _settle_cash(
+            portfolio_id,
+            holding["currency"],
+            amount,
+            direction="in",
+            when=when,
+            note=note,
+            settle_currency=settle_currency or holding["currency"],
+            purpose=f"{label} {holding['ticker_code']}",
+        )
     repo.update_holding(holding["id"], **fields)
     repo.insert_transaction(
         portfolio_id,
@@ -1005,6 +1264,20 @@ def _nav_quote_stamp(overview: dict | None) -> tuple[str, datetime | None]:
     return "live", latest.astimezone(ZoneInfo("Asia/Shanghai"))
 
 
+def _shown_return(period, day: date, anchor: date | None, annualized: bool):
+    """曲线与大数字用同一口径：不满一年是区间收益，满一年才换成从入账日起的年化。"""
+    if period is None or anchor is None:
+        return None
+    span = (day - anchor).days
+    if span < 1:
+        return None
+    if not annualized:
+        return period
+    if span < ANNUALIZE_AFTER_DAYS:
+        return None
+    return annualize(Decimal(period), span)
+
+
 def _stats_payload(
     portfolio: dict,
     series: list[dict],
@@ -1022,13 +1295,13 @@ def _stats_payload(
     cum_in = Decimal(latest["cum_invested_cny"]) if latest else ZERO
     cum_out = Decimal(latest["cum_withdrawn_cny"]) if latest else ZERO
 
-    # 用实时市值再算一次「当前」XIRR，曲线用每日落库值
-    flows: list[tuple[date, Decimal]] = []
-    for row in series:
-        flow = Decimal(row["net_flow_cny"])
-        if flow:
-            flows.append((row["nav_date"], -flow))
-    live_xirr = xirr(flows + [(date.today(), total_value_live)]) if flows else None
+    # 当前收益按实时市值重算。不满一年用区间收益，满一年才年化。
+    anchor_day = next((row["nav_date"] for row in series if Decimal(row["total_value_cny"]) > 0), None)
+    span_days = (date.today() - anchor_day).days if anchor_day else 0
+    annualized = span_days >= ANNUALIZE_AFTER_DAYS
+    live_flows = book_cashflows(series, date.today(), total_value_live) if series else []
+    live_period = portfolio_return(live_flows) if live_flows else None
+    live_xirr = annualize(live_period, span_days) if annualized else live_period
     ytd = _year_to_date(series, nav_now, total_value_live)
     as_of_source, as_of_at = _nav_quote_stamp(overview)
 
@@ -1071,6 +1344,8 @@ def _stats_payload(
         "xirr": {
             "current": _q(live_xirr, Q6),
             "as_of": date.today(),
+            "span_days": span_days,
+            "annualized": annualized,
         },
         "risk": {
             "volatility": _q(risk["volatility"], Q6),
@@ -1089,7 +1364,7 @@ def _stats_payload(
                 "net_flow_cny": row["net_flow_cny"],
                 # 当日为止的净投入（累计投入 − 累计取出），总市值曲线用它对照本金
                 "net_invested_cny": _q(Decimal(row["cum_invested_cny"]) - Decimal(row["cum_withdrawn_cny"])),
-                "xirr": row["xirr"],
+                "xirr": _shown_return(row.get("xirr"), row["nav_date"], anchor_day, annualized),
             }
             for row in series
         ],

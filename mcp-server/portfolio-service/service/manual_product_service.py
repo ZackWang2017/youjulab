@@ -43,7 +43,11 @@ def create(owner_id, portfolio_id, body):
     with repo.atomic_product(portfolio_id):
         s._portfolio(owner_id, portfolio_id)
         if body.get('settle_with_cash'):
-            s._settle_cash(portfolio_id, currency, qty * price, direction='out', when=when, note=body.get('note'))
+            settle_ccy = s._settle_currency(body, currency)
+            s._settle_cash(
+                portfolio_id, currency, qty * price, direction='out', when=when, note=body.get('note'),
+                settle_currency=settle_ccy, purpose=f"转入产品 {name}",
+            )
         holding = repo.insert_holding(portfolio_id, {
             'ticker_code': uuid4().hex[:20].upper() + ('.FIXED' if fixed else '.FUND'),
             'name': name, 'market_code': 'FIXED' if fixed else 'FUND', 'currency': currency,
@@ -98,7 +102,12 @@ def transact(owner_id, pid, hid, body):
                 raise s.PortfolioError('部分转出须小于持有金额／份额，请选择全部转出。')
             settle = bool(body.get('settle_with_cash'))
             if settle:
-                s._settle_cash(pid, h['currency'], amount, direction='out' if action == 'add' else 'in', when=when, note=note)
+                settle_ccy = s._settle_currency(body, h['currency'])
+                purpose = ('转入' if action == 'add' else '转出') + f"产品 {h['name']}"
+                s._settle_cash(
+                    pid, h['currency'], amount, direction='out' if action == 'add' else 'in',
+                    when=when, note=note, settle_currency=settle_ccy, purpose=purpose,
+                )
             next_qty = current + qty if action == 'add' else current - qty
             fields = {'shares': next_qty}
             if action == 'add' and not fixed:

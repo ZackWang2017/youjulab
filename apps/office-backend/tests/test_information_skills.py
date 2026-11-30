@@ -1,67 +1,41 @@
-"""资讯技能文件可被办公编排层读取。"""
-from __future__ import annotations
-
+"""Remote information skill tests; no local news tables or live network."""
+import json
 import sys
 import unittest
-import json
-import os
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import information_skills as skills
 
-from information_skills import KEYWORD_SKILLS, load_skill
-import information_skills
-from information.repository import information_repository as repo
-from information.service.fetch_service import today
+class InformationSkillTests(unittest.IsolatedAsyncioTestCase):
+    def test_prompts_live_in_the_shared_skills_directory(self):
+        self.assertEqual(skills.SKILL_DIR, Path(__file__).resolve().parents[3] / 'skills' / 'information-skills')
+        for name in skills.KEYWORD_SKILLS.values():
+            self.assertIn('keywords', skills.load_skill(name))
+        self.assertIn('summary', skills.load_skill('item-analysis'))
 
+    async def test_impact_only_updates_allowed_remote_items(self):
+        async def model(*args):
+            yield {'type':'result','raw':json.dumps({'items':[{'id':1,'impact':'利好'},{'id':999,'impact':'invented'}]}),'thinking':''}
+        with patch.object(skills,'_remote',side_effect=[{'items':[{'id':1,'title':'News'}]},{'id':1}]) as remote, patch.object(skills,'_complete',model):
+            events=[e async for e in skills.iter_impact_events(4)]
+        self.assertEqual(events[-1]['items'],[{'id':1}])
+        self.assertEqual(remote.call_count,2)
+        self.assertEqual(remote.call_args.args[:2],('PUT','/api/information/items/1/impact'))
 
-class InformationSkillTests(unittest.TestCase):
-    def test_keyword_skills_exist(self):
-        for name in KEYWORD_SKILLS.values():
-            text = load_skill(name)
-            self.assertIn("keywords", text)
-
-    def test_analysis_and_review_skills_exist(self):
-        self.assertIn("summary", load_skill("item-analysis"))
-        self.assertIn("sentiment", load_skill("daily-review"))
-        self.assertIn("items", load_skill("daily-review"))
-        self.assertIn("impact", load_skill("item-impact"))
-
-
-class LocalInformationSkillTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.env = patch.dict(os.environ, {'OFFICE_SQLITE_PATH': str(Path(self.temp.name)/'office.sqlite')})
-        self.env.start()
-        self.addCleanup(self.env.stop)
-        self.group = repo.create_group('alice', 'News', 'finance_api')
-        self.item = repo.insert_item({'owner_id': 'alice', 'group_id': self.group['id'], 'source_kind': 'finance_api',
-                                     'source_name': 'Source', 'title': 'Revenue +10%', 'fetched_date': today()})
-
-    async def test_impact_writes_only_selected_local_items(self):
-        async def result(*args):
-            yield {'type': 'result', 'raw': json.dumps({'items': [
-                {'id': self.item['id'], 'impact': '利好'}, {'id': 9999, 'impact': 'invented'}]}), 'thinking': ''}
-        with patch.object(information_skills, '_complete', result):
-            events = [event async for event in information_skills.iter_impact_events('alice', self.group['id'])]
-        self.assertEqual(len(events[-1]['items']), 1)
-        self.assertEqual(repo.get_item('alice', self.item['id'])['impact'], '利好')
-        self.assertIsNone(repo.get_item('bob', self.item['id']))
-
-    async def test_analysis_checks_local_owner_before_model(self):
-        with patch.object(information_skills, '_complete') as model:
-            with self.assertRaisesRegex(ValueError, '资讯不存在'):
-                _ = [event async for event in information_skills.iter_analyze_events('bob', self.item['id'])]
+    async def test_remote_ownership_error_precedes_model(self):
+        with patch.object(skills,'_remote',side_effect=ValueError('资讯不存在')),patch.object(skills,'_complete') as model:
+            with self.assertRaisesRegex(ValueError,'资讯不存在'):
+                _=[e async for e in skills.iter_analyze_events(1)]
         model.assert_not_called()
 
-    async def test_review_persists_locally(self):
-        async def result(*args):
-            yield {'type': 'result', 'raw': json.dumps({'content': 'Review', 'sentiment': '利好', 'items': []}), 'thinking': ''}
-        with patch.object(information_skills, '_complete', result):
-            events = [event async for event in information_skills.iter_review_events('alice', self.group['id'])]
-        self.assertEqual(events[-1]['review']['content'], 'Review')
-        self.assertEqual(len(repo.list_reviews('alice', self.group['id'])), 1)
-        self.assertEqual(repo.list_reviews('bob', self.group['id']), [])
+    async def test_review_is_saved_remotely(self):
+        async def model(*args):
+            yield {'type':'result','raw':'{"content":"Review","sentiment":"中性","items":[]}','thinking':''}
+        with patch.object(skills,'_remote',side_effect=[{'items':[],'group':{'id':2}},{'date':'2026-11-21'},{'content':'Review'}]) as remote,patch.object(skills,'_complete',model):
+            events=[e async for e in skills.iter_review_events(2)]
+        self.assertEqual(events[-1]['review']['content'],'Review')
+        self.assertEqual(remote.call_args.args[:2],('POST','/api/information/groups/2/reviews'))
+
+if __name__ == '__main__':
+    unittest.main()

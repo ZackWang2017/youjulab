@@ -80,9 +80,39 @@ def register_routes(app, cors: dict) -> None:
             raise AccountError("请先登录。", 401)
         return service.issue_agent_token(str(sub))
 
+    def _account_id(request: Request) -> str:
+        sub = current_sub() or (verify_bearer(request.headers.get("authorization", "")) or {}).get("sub", "")
+        if not sub:
+            raise AccountError("请先登录。", 401)
+        return str(sub)
+
+    @_handler
+    async def model_credentials(request: Request):
+        # 浏览器请求带 Origin。明文密钥只给本机办公进程，页面走公开的 model-config。
+        if request.headers.get("origin") or request.headers.get("sec-fetch-site"):
+            raise AccountError("不存在。", 404)
+        creds = service.model_credentials(_account_id(request))
+        return {"base_url": creds[0], "model": creds[1], "api_key": creds[2]}
+
+    @_handler
+    async def model_config_get(request: Request):
+        return service.public_model_config(_account_id(request))
+
+    @_handler
+    async def model_config_put(request: Request):
+        return service.save_model_config(_account_id(request), await _body(request))
+
+    @_handler
+    async def model_config_delete(request: Request):
+        return service.delete_model_config(_account_id(request))
+
     app.add_route("/api/account/health", health, methods=["GET", "OPTIONS"])
     app.add_route("/api/account/register", register, methods=["POST", "OPTIONS"])
     app.add_route("/api/account/login", login, methods=["POST", "OPTIONS"])
     app.add_route("/api/account/me", me, methods=["GET", "OPTIONS"])
     app.add_route("/api/account/password", password, methods=["PUT", "OPTIONS"])
     app.add_route("/api/account/access-token", access_token, methods=["POST", "OPTIONS"])
+    app.add_route("/api/account/model-credentials", model_credentials, methods=["GET", "OPTIONS"])
+    app.add_route("/api/account/model-config", model_config_get, methods=["GET", "OPTIONS"])
+    app.add_route("/api/account/model-config", model_config_put, methods=["PUT", "OPTIONS"])
+    app.add_route("/api/account/model-config", model_config_delete, methods=["DELETE", "OPTIONS"])

@@ -5,7 +5,7 @@ import { informationApi } from './api';
 vi.mock('lucide', () => ({ createIcons: vi.fn(), icons: {} }));
 vi.mock('../ui/thinking-status', () => ({ mountThinkingStatus: vi.fn() }));
 vi.mock('./dialogs', () => ({}));
-vi.mock('./api', () => ({ informationApi: { items: vi.fn() }, informationSkills: {} }));
+vi.mock('./api', () => ({ informationApi: { items: vi.fn(), summary: vi.fn(), reviews: vi.fn() }, informationSkills: {} }));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -36,23 +36,18 @@ describe('information lifecycle', () => {
     await pending;
     expect(shell.innerHTML).toContain('Current');
     expect(shell.innerHTML).not.toContain('Previous');
-    expect(shell.innerHTML).toContain('role="tablist" aria-label="资讯功能"');
-    expect(shell.innerHTML).toContain('data-info-view="today" aria-selected="true"');
-    expect(shell.innerHTML).toContain('data-info-view="review" aria-selected="false"');
+    expect(shell.innerHTML).not.toContain('data-info-view');
   });
 
-  it('routes toolbar mode selection through the owner controller', async () => {
-    const callbacks: Array<() => void> = [];
-    const button = { dataset: { infoView: 'review' }, addEventListener: (_: string, fn: () => void) => callbacks.push(fn) };
-    const shell = { innerHTML: '', querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-info-view]' ? [button] : [] };
-    const section = { innerHTML: '', querySelector: () => shell };
-    const onView = vi.fn();
+  it('accepts top-navigation mode changes without duplicate toolbar tabs', async () => {
     vi.mocked(informationApi.items).mockResolvedValue({ group: { id: 1, name: '资讯收藏栏', kind: 'favorites' } as any, items: [] });
-    const controller = mountInformation(section as unknown as HTMLElement, vi.fn(), { onView });
-    await controller.show(1, 'today');
-    callbacks.at(-1)!();
-    expect(onView).toHaveBeenCalledWith('review');
-    expect(shell.innerHTML).toContain('资讯收藏栏');
+    vi.mocked(informationApi.summary).mockResolvedValue({ date: '2026-11-21' } as any);
+    vi.mocked(informationApi.reviews).mockResolvedValue([]);
+    const { controller, shell } = mounted();
+    await controller.show(1, 'review');
+    expect(shell.innerHTML).toContain('深入点评');
+    expect(shell.innerHTML).toContain('data-review');
+    expect(shell.innerHTML).not.toContain('data-info-view');
   });
 
   it('invalidates pending work when destroyed for an account switch', async () => {

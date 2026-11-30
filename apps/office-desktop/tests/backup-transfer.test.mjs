@@ -18,7 +18,11 @@ test('upload errors preserve local archive; downloads verify content before repl
   const digest=await fileDigest(source);
   const record={id:'a'.repeat(32),deviceId:'d'.repeat(32),version:1,path:source,
     createdAt:new Date().toISOString(),kind:'manual',name:'youjulab-backup-test.tar.gz',...digest};
-  await assert.rejects(uploadBackup('https://admin.example.com','token',record,()=>{},async()=>{throw Error('network down');}));
+  await assert.rejects(uploadBackup('https://admin.example.com','token',record,()=>{},async()=>{throw Error('network down');}),/network down/);
+  await assert.rejects(
+    uploadBackup('https://admin.example.com','token',record,()=>{},async()=>{throw new TypeError('fetch failed');}),
+    /无法连接备份服务 https:\/\/admin\.example\.com/,
+  );
   assert.deepEqual(await fs.readFile(source),bytes);
   await downloadBackup('https://admin.example.com','token',record,target,()=>{},async()=>({ok:true,body:(async function*(){yield bytes;})()}));
   assert.deepEqual(await fs.readFile(target),bytes);

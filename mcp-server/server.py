@@ -64,8 +64,18 @@ for _layer in (
     "account-service/repository",
     "account-service/service",
     "account-service/endpoints",
+    "information-service/repository",
+    "information-service/service",
+    "information-service/endpoints",
+    "analysis-service/company-service/valuation-tang-service/repository",
+    "analysis-service/company-service/valuation-tang-service/service",
+    "analysis-service/company-service/valuation-tang-service/endpoints",
+    "analysis-service/company-service/operation-service/repository",
+    "analysis-service/company-service/operation-service/service",
+    "analysis-service/company-service/operation-service/endpoints",
     "embedding-service/service",
     "embedding-service/endpoints",
+    "assistant-service",
 ):
     sys.path.insert(0, str(HERE / _layer))
 
@@ -82,6 +92,9 @@ import wechat_article_endpoint  # noqa: E402
 import preset_news_endpoint  # noqa: E402
 import feed_endpoint  # noqa: E402
 import portfolio_endpoint  # noqa: E402
+import information_endpoint  # noqa: E402
+import valuation_tang_endpoint  # noqa: E402
+import company_operation_endpoint  # noqa: E402
 from access_token import bearer_matches, bearer_token  # noqa: E402
 from account_jwt import reset_claims, set_claims, verify  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
@@ -116,6 +129,8 @@ def _run_http() -> None:
     from db.config import store_mode
     if store_mode() == "sqlite":
         init_schema()
+    import account_repository
+    account_repository.ensure_schema()
 
     app = mcp.streamable_http_app()
     from office_agent_endpoint import register_routes
@@ -147,11 +162,16 @@ def _run_http() -> None:
     }
     _JWT_PREFIXES = (
         "/api/portfolio",
+        "/api/information",
+        "/api/analysis",
         "/api/embeddings",
         "/api/scheduler",
         "/api/account/me",
         "/api/account/password",
         "/api/account/access-token",
+        "/api/account/model-config",
+        "/api/account/model-credentials",
+        "/api/assistant",
         "/api/financial/securities",
         "/api/local-tools/weread",
         "/api/external-tools/invoke",
@@ -202,11 +222,16 @@ def _run_http() -> None:
     wechat_account_endpoint.register_routes(app, _CORS)
     feed_endpoint.register_routes(app, _CORS)
     portfolio_endpoint.register_routes(app, _CORS)
+    information_endpoint.register_routes(app, _CORS)
+    valuation_tang_endpoint.register_routes(app, _CORS)
+    company_operation_endpoint.register_routes(app, _CORS)
     portfolio_endpoint.mount_scheduler(app)
     import account_endpoint  # noqa: E402
     import embedding_endpoint  # noqa: E402
     account_endpoint.register_routes(app, _CORS)
     embedding_endpoint.register_routes(app, _CORS)
+    import assistant_endpoint  # noqa: E402
+    assistant_endpoint.register_routes(app, _CORS)
     external_tools.register_http(app, _CORS)
     website_crawler_endpoint.register_http(app, _CORS)
 

@@ -19,7 +19,12 @@ log = logging.getLogger("portfolio.market")
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 _TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q="
-_TENCENT_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+# 旧的 fqkline/get 会被腾讯 WAF 回 501。newfqkline 仍给前复权；再不行用 ifzq 主机，最后退到不复权日 K。
+_TENCENT_KLINE_URLS = (
+    "https://web.ifzq.gtimg.cn/appstock/app/newfqkline/get",
+    "https://ifzq.gtimg.cn/appstock/app/fqkline/get",
+)
+_TENCENT_KLINE_RAW_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
 _SINA_FX_URL = "https://hq.sinajs.cn/list=fx_susdcny,fx_shkdcny"
 _BATCH = 60
 # 腾讯美股：实时报价用裸代码 ``usSPY``；日 K 要带交易所后缀（NASDAQ .OQ / NYSE .N / Arca·AMEX .AM）
@@ -235,13 +240,19 @@ def fetch_daily_closes(ticker_code: str, start: date, end: date, *, timeout: flo
     if remembered in symbols:
         symbols = [remembered] + [s for s in symbols if s != remembered]
     for symbol in symbols:
-        params = {"param": f"{symbol},day,{start.isoformat()},{end.isoformat()},{min(days, 800)},qfq"}
-        try:
-            response = httpx.get(_TENCENT_KLINE_URL, params=params, headers=headers, timeout=timeout)
-            response.raise_for_status()
-            payload = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            log.warning("tencent kline failed %s: %s", symbol, exc)
+        count = min(days, 800)
+        param = f"{symbol},day,{start.isoformat()},{end.isoformat()},{count},qfq"
+        payload = None
+        for url in (*_TENCENT_KLINE_URLS, _TENCENT_KLINE_RAW_URL):
+            query = param if url != _TENCENT_KLINE_RAW_URL else f"{symbol},day,{start.isoformat()},{end.isoformat()},{count},"
+            try:
+                response = httpx.get(url, params={"param": query}, headers=headers, timeout=timeout)
+                response.raise_for_status()
+                payload = response.json()
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                log.warning("tencent kline failed %s %s: %s", symbol, url, exc)
+        if payload is None:
             continue
         data = ((payload or {}).get("data") or {}).get(symbol) or {}
         rows = data.get("qfqday") or data.get("day") or []
@@ -268,6 +279,32 @@ def fetch_daily_closes(ticker_code: str, start: date, end: date, *, timeout: flo
     if best and ticker_code not in _us_kline_symbol and len(symbols) > 1:
         _us_kline_symbol[ticker_code] = best_symbol
     return best
+
+
+def fetch_close_history(ticker_code: str, start: date, end: date) -> list[tuple[date, Decimal]]:
+    """按区间拉取前复权日收盘价，只返回给调用方，不写入本地。
+
+    腾讯单次最多约 800 根 K 线，这里按 540 天一段拼接。覆盖沪深京 A 股、B 股、
+    场内 ETF、港股和美股，代码规则与 ``fetch_daily_closes`` 相同。
+    """
+    if start > end:
+        return []
+    merged: dict[date, Decimal] = {}
+    cursor = start
+    for _ in range(40):
+        if cursor > end:
+            break
+        chunk_end = min(end, cursor + timedelta(days=540))
+        part = fetch_daily_closes(ticker_code, cursor, chunk_end)
+        if part:
+            for day, close in part:
+                if start <= day <= end:
+                    merged[day] = close
+            nxt = part[-1][0] + timedelta(days=1)
+            cursor = nxt if nxt > cursor else chunk_end + timedelta(days=1)
+        else:
+            cursor = chunk_end + timedelta(days=1)
+    return sorted(merged.items())
 
 
 def fetch_previous_year_close(ticker_code: str, year: int) -> tuple[date, Decimal] | None:

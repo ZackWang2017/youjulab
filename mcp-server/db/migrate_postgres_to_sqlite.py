@@ -36,6 +36,7 @@ TABLES = (
     "security_close_prices",
     "fx_rates_daily",
     "portfolio_nav_daily",
+    "portfolio_backtests",
     "scheduled_task_runs",
     "external_search_daily",
 )

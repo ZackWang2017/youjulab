@@ -1,0 +1,123 @@
+#valuation{min-width:0;min-height:0;background:#f6f7f8;overflow:hidden}
+#valuation .val-shell{height:100%;display:flex;flex-direction:column;min-height:0}
+#valuation .val-head{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px 12px;padding:12px 18px;background:#fff;border-bottom:1px solid #dde1e5}
+#valuation .val-head h1{margin:0;font-size:16px;font-weight:600}
+#valuation .val-head p{margin:3px 0 0;font-size:12px;color:#59656d}
+#valuation .val-head>div:first-child{flex:1 1 240px;min-width:0}
+#valuation .val-head-main{display:flex;align-items:flex-start;gap:10px}
+#valuation .val-head-main>div{min-width:0}
+#valuation .val-back{min-height:30px;width:30px;padding:0;flex:0 0 auto}
+#valuation .val-back svg{width:16px;height:16px}
+#valuation .val-head-actions{display:flex;gap:7px;flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end}
+#valuation .val-head-actions button{min-height:30px;padding:4px 10px;font-size:12px;white-space:nowrap}
+#valuation .val-head-actions button svg{width:14px;height:14px}
+#valuation .val-body{flex:1;min-height:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+#valuation .val-body>*{flex-shrink:0}
+#valuation .val-state{flex:1;display:grid;place-content:center;justify-items:center;color:#78858d;text-align:center;padding:24px}
+#valuation .val-state p{margin:0;font-size:13px;max-width:400px;line-height:1.6}
+#valuation .is-spinning{animation:val-spin 1s linear infinite}
+@keyframes val-spin{to{transform:rotate(360deg)}}
+#valuation .val-on{color:#0f6f64;border-color:#b6dcd5;background:#eef6f4}
+
+#valuation .val-feed{display:flex;flex-direction:column;gap:12px}
+#valuation .val-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;padding:16px 18px;background:#fff;border:1px solid #dde1e5;border-radius:10px;box-shadow:0 1px 0 rgba(21,32,40,.02)}
+#valuation .val-card-title{margin:0;font-size:15px;font-weight:600;line-height:1.45}
+#valuation .val-card-title button{border:0;background:transparent;min-height:0;padding:0;font-weight:600;color:#24282d;text-align:left;border-radius:3px}
+#valuation .val-card-title button:hover{color:#0f6f64;text-decoration:underline;background:transparent}
+#valuation .val-card-meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;font-size:12px;color:#78858d}
+#valuation .val-source{display:inline-flex;align-items:center;gap:4px;color:#0f6f64;font-weight:600}
+#valuation .val-source svg{width:12px;height:12px}
+#valuation .val-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+#valuation .val-chips span{display:inline-flex;align-items:baseline;gap:6px;padding:3px 9px;border-radius:5px;background:#f4f6f7;font-size:12px;font-variant-numeric:tabular-nums;color:#24282d}
+#valuation .val-chips em{font-style:normal;color:#78858d}
+#valuation .val-card-note{margin:10px 0 0;font-size:12px;color:#a06a1a}
+#valuation .val-card-actions{display:flex;flex-direction:column;gap:6px;justify-content:center}
+#valuation .val-card-actions button{min-height:28px;padding:3px 10px;font-size:12px;justify-content:flex-start}
+#valuation .val-card-actions button svg{width:13px;height:13px}
+
+#valuation .val-progress{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px;font-size:12px;color:#59656d}
+#valuation .val-progress li{display:inline-flex;align-items:center;gap:6px;padding:4px 12px 4px 5px;border:1px solid #dde1e5;border-radius:999px;background:#fff}
+#valuation .val-progress li span{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;background:#e9edef;color:#59656d;font-size:11px;font-weight:600}
+#valuation .val-progress li small{color:#98a2a9;font-size:11px}
+#valuation .val-progress .is-done{border-color:#b6dcd5;color:#0f6f64}
+#valuation .val-progress .is-done span,#valuation .val-progress .is-current span{background:#147c6e;color:#fff}
+#valuation .val-progress .is-pending{background:transparent;color:#98a2a9}
+
+#valuation .val-overall{display:flex;align-items:center;gap:12px;width:100%;padding:12px 14px;border:1px solid #dde1e5;border-radius:10px;background:#fff;text-align:left;justify-content:flex-start}
+#valuation .val-overall:hover{border-color:#9dcec6;background:#f7fbfa}
+#valuation .val-overall-text{flex:1;min-width:0;display:grid;gap:3px;font-size:13px;line-height:1.55;color:#354047}
+#valuation .val-overall-text strong{font-size:12px;color:#78858d;font-weight:500}
+#valuation .val-overall svg{width:16px;height:16px;color:#98a2a9}
+#valuation .val-data-note{display:flex;align-items:flex-start;gap:8px;margin:0;padding:8px 8px 8px 12px;border-radius:6px;background:#fff8e1;color:#7a5a12;font-size:12px;line-height:1.6}
+#valuation .val-data-note span{flex:1;min-width:0}
+#valuation .val-data-note button:not(#sheet button){flex:0 0 auto;width:20px;height:20px;min-height:0;padding:0;border:0;border-radius:4px;background:transparent;color:#7a5a12;font-size:16px;line-height:1}
+#valuation .val-data-note button:not(#sheet button):hover{background:#f3e6b8;color:#5c430c}
+#valuation .val-foot-note{margin:0;font-size:12px;color:#88939b;line-height:1.6}
+
+#valuation .val-table-wrap{background:#fff;border:1px solid #dde1e5;border-radius:10px;overflow:auto;flex:0 0 auto}
+#valuation .val-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+#valuation .val-table th,#valuation .val-table td{padding:9px 14px;text-align:right;white-space:nowrap;border-bottom:1px solid #eef1f3}
+#valuation .val-table tbody tr:last-child>*{border-bottom:0}
+#valuation .val-table tr{background:#fff}
+#valuation .val-table thead tr{background:#fafbfb}
+#valuation .val-table thead th{position:sticky;top:0;background:inherit;font-size:12px;font-weight:600;color:#59656d;z-index:2}
+/* 期数多时横向滚动，指标名一列固定在左边 */
+#valuation .val-table th:first-child{position:sticky;left:0;z-index:1;background:inherit;text-align:left;font-weight:500;min-width:220px}
+#valuation .val-table thead th:first-child{z-index:3}
+#valuation .val-table td.is-missing{color:#a8b1b7;font-size:12px}
+#valuation .val-table .val-col-ai{text-align:center;width:1%}
+#valuation .val-col-ai button{min-height:26px;padding:2px 9px;font-size:12px;gap:5px}
+#valuation .val-col-ai button svg{width:13px;height:13px;color:#147c6e}
+#valuation .val-indicator{border:0;background:transparent;min-height:0;padding:0;display:grid;grid-template-columns:14px minmax(0,1fr);column-gap:6px;row-gap:1px;justify-content:start;justify-items:start;align-items:center;text-align:left;border-radius:3px}
+#valuation .val-indicator:hover{background:transparent;color:#0f6f64}
+#valuation .val-indicator svg{width:14px;height:14px;color:#98a2a9;transition:transform .15s ease}
+#valuation .val-indicator[aria-expanded="true"] svg{transform:rotate(90deg)}
+#valuation .val-indicator span{font-weight:600}
+#valuation .val-indicator small{grid-column:2;font-size:11px;color:#88939b;font-weight:400;white-space:normal;line-height:1.4}
+#valuation .val-table .val-row.is-open{background:#f7fbfa}
+#valuation .val-table .val-input,#valuation .val-table .val-input-item,#valuation .val-table .val-input-note{background:#fafbfb}
+#valuation .val-input>*,#valuation .val-input-item>*,#valuation .val-input-note>*{font-size:12px;padding-top:6px;padding-bottom:6px}
+#valuation .val-input th{padding-left:34px;color:#354047}
+#valuation .val-input-item th{padding-left:48px;color:#78858d;font-weight:400}
+#valuation .val-input-item td{color:#78858d}
+#valuation .val-input-item code{margin-right:7px;font-size:11px;color:#98a2a9;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+#valuation .val-table .val-input-note td{text-align:left;white-space:normal;padding-left:34px;color:#88939b;line-height:1.6}
+
+.val-rating{display:inline-flex;align-items:center;flex:0 0 auto;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:20px;background:#eef1f3;color:#59656d}
+.val-rating[data-rating="优秀"]{background:#e3f4ef;color:#0f6f64}
+.val-rating[data-rating="良好"]{background:#e8f1fb;color:#2a62b8}
+.val-rating[data-rating="一般"]{background:#fff4d6;color:#8a6410}
+.val-rating[data-rating="较差"]{background:#fdeaea;color:#b23434}
+
+.name-dialog.val-dialog{width:min(520px,94vw);max-height:min(88vh,780px);overflow:auto}
+.val-dialog h2{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.val-dialog h2 small{font-size:12px;font-weight:400;color:#78858d}
+.val-dialog label{display:grid;gap:5px;font-size:12px;color:#59656d}
+.val-dialog label input{width:100%;font-size:13px}
+.val-steps{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:8px}
+.val-steps li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid #e4e8eb;border-radius:8px}
+.val-steps li strong{font-size:13px}
+.val-steps li p{margin:3px 0 0;font-size:12px;color:#78858d;line-height:1.5}
+.val-steps li.is-pending{background:#fafbfb}
+.val-steps li.is-pending strong{color:#88939b}
+.val-steps button:not(#sheet button){flex:0 0 auto;min-height:32px;min-width:92px;font-size:13px;white-space:nowrap}
+.val-steps button svg{width:14px;height:14px}
+.val-dialog-note{margin:0;font-size:12px;color:#59656d;line-height:1.6}
+.val-dialog-error{margin:0;color:#b23434;font-size:12px;line-height:1.5;padding:8px 10px;background:#fdeaea;border-radius:5px}
+.name-dialog.val-ai-dialog{width:min(640px,94vw)}
+.val-ai-body{display:grid;gap:12px}
+.val-ai-body h3{margin:0 0 6px;font-size:13px;color:#0f6f64}
+.val-ai-body p{margin:0;font-size:13px;line-height:1.7;white-space:pre-wrap}
+.val-ai-body ul{margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px;line-height:1.65}
+.val-ai-summary{display:flex;align-items:flex-start;gap:10px}
+.val-ai-summary p{font-weight:600}
+.val-ai-body .val-ai-wait,.val-ai-body .val-ai-meta{color:#88939b;font-size:12px}
+.val-ai-dialog .dialog-actions button svg{width:14px;height:14px}
+
+#placeholder{min-width:0;min-height:0;background:#f6f7f8;overflow:hidden}
+#placeholder .placeholder-state{height:100%;display:grid;place-content:center;justify-items:center;gap:8px;color:#78858d;text-align:center;padding:24px}
+#placeholder .placeholder-state svg{width:40px;height:40px;color:#b4bec4}
+#placeholder .placeholder-state h1{margin:0;font-size:16px;font-weight:600;color:#354047}
+#placeholder .placeholder-state p{margin:0;font-size:13px;line-height:1.6}
+
+@media(max-width:600px){#valuation .val-card{grid-template-columns:minmax(0,1fr)}#valuation .val-card-actions{flex-direction:row;flex-wrap:wrap}}

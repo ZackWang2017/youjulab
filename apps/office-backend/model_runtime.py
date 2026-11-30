@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 from config import llm_config_set, model_api_key as platform_api_key, model_base_url as platform_base_url, model_name as platform_name
 from model_credentials import CredentialEncryptionError, decrypt_api_key
+from remote_auth import remote_token
+from remote_model import fetch_model_credentials
 from store import Store
 
 
@@ -41,11 +43,30 @@ def user_settings(store: Store, user_id: str) -> ModelSettings:
     )
 
 
+def remote_user_settings(token: str) -> ModelSettings:
+    """桌面调用模型时读取该登录账号在远程库里的配置，不读本机办公库。"""
+    status, payload = fetch_model_credentials(token)
+    if status == 401:
+        return ModelSettings("user", error="登录已失效，请重新登录后再使用模型。")
+    if status >= 400:
+        message = str(payload.get("error") or "").strip()
+        return ModelSettings("user", error=message or "无法读取该账号的模型配置。")
+    base = str(payload.get("base_url") or "").rstrip("/")
+    name = str(payload.get("model") or "").strip()
+    key = str(payload.get("api_key") or "").strip()
+    if not base or not name or not key:
+        return ModelSettings("user", error="请先在设置中保存自有 DeepSeek API Key。")
+    return ModelSettings("user", base, name, key)
+
+
 def settings_for_user(store: Store, user_id: str) -> ModelSettings:
     mode = llm_config_set()
     if mode == 0:
         return platform_settings()
     if mode in (1, 3):
+        token = remote_token()
+        if token:
+            return remote_user_settings(token)
         return user_settings(store, user_id)
     return ModelSettings("invalid", error="LLM_CONFIG_SET 仅支持 0（平台）、1（自有）或 3（按用户选择）。")
 

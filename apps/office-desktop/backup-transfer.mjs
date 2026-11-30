@@ -20,9 +20,27 @@ async function checked(response) {
   throw new Error(body.detail || (response.status===401?'登录已失效，请重新登录。':'服务器暂不可用，请稍后重试。'));
 }
 
+function networkError(base, error) {
+  const reason = error instanceof Error ? error.message : String(error || '');
+  if (/abort|timeout/i.test(reason)) return new Error(`连接备份服务超时（${endpoint(base)}），请稍后重试。`);
+  return new Error(`无法连接备份服务 ${endpoint(base)}，请确认管理服务已启动。`);
+}
+
+async function request(base, path, init, fetcher=fetch) {
+  try {
+    return await checked(await fetcher(`${endpoint(base)}${path}`, init));
+  } catch (error) {
+    const message = String(error?.message || error);
+    if (error instanceof TypeError || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|other side closed/i.test(message)) {
+      throw networkError(base, error);
+    }
+    throw error;
+  }
+}
+
 export async function remoteBackupList(base,token,deviceId,fetcher=fetch) {
-  const response=await checked(await fetcher(`${endpoint(base)}/api/v1/backups?device_id=${encodeURIComponent(deviceId)}`,
-    {headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000),redirect:'error'}));
+  const response=await request(base, `/api/v1/backups?device_id=${encodeURIComponent(deviceId)}`,
+    {headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000),redirect:'error'}, fetcher);
   const body=await response.json();
   if (!Array.isArray(body.records)) throw new Error('服务器备份记录格式异常。');
   return body.records.map(validateRecord);
@@ -45,10 +63,10 @@ export async function uploadBackup(base,token,record,progress=()=>{},fetcher=fet
   const stream=fs.createReadStream(record.path);
   const body=(async function*(){for await(const chunk of stream){sent+=chunk.length;progress(Math.min(99,sent/record.size*100));yield chunk;}})();
   try {
-    const response=await checked(await fetcher(`${endpoint(base)}/api/v1/backups/${record.id}?${query}`,
+    const response=await request(base, `/api/v1/backups/${record.id}?${query}`,
       {method:'PUT',body,duplex:'half',headers:{Authorization:`Bearer ${token}`,
         'Content-Type':'application/octet-stream','Content-Length':String(record.size),'X-Content-SHA256':record.sha256},
-        signal:AbortSignal.timeout(30*60*1000),redirect:'error'}));
+        signal:AbortSignal.timeout(30*60*1000),redirect:'error'}, fetcher);
     const remote=validateRecord((await response.json()).record);
     if (remote.id!==record.id || remote.client_version!==record.version || remote.sha256!==record.sha256 || remote.size!==record.size || remote.device_id!==record.deviceId) {
       throw new Error('服务器确认的备份信息不一致，请重试。');
@@ -61,8 +79,8 @@ export async function uploadBackup(base,token,record,progress=()=>{},fetcher=fet
 export async function downloadBackup(base,token,record,target,progress=()=>{},fetcher=fetch) {
   const part=target+'.part';
   try {
-    const response=await checked(await fetcher(`${endpoint(base)}/api/v1/backups/${record.id}/download?device_id=${record.deviceId}`,
-      {headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(30*60*1000)}));
+    const response=await request(base, `/api/v1/backups/${record.id}/download?device_id=${record.deviceId}`,
+      {headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(30*60*1000)}, fetcher);
     if (!response.body) throw new Error('服务器未返回备份文件。');
     const hash=createHash('sha256');let size=0;
     const file=await fsp.open(part,'w',0o600);

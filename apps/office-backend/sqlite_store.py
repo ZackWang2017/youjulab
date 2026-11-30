@@ -23,6 +23,7 @@ _TABLES = (
     "user_model_configs",
     "pdf_folders",
     "document_folders",
+    "project_groups",
 )
 
 _ATTR = {
@@ -37,6 +38,7 @@ _ATTR = {
     "user_model_configs": "_user_model_configs",
     "pdf_folders": "_pdf_folders",
     "document_folders": "_document_folders",
+    "project_groups": "_project_groups",
 }
 
 # 方法 → 可能改动的表；未列出的写操作仍全量落盘。
@@ -70,6 +72,7 @@ _METHOD_TABLES: dict[str, tuple[str, ...]] = {
     "delete_sheet_charts": ("sheet_charts",),
     "upsert_pdf_folder_store": ("pdf_folders",),
     "upsert_document_folder_store": ("document_folders",),
+    "upsert_project_group_store": ("project_groups",),
     "reassign_owner": _TABLES,
 }
 
@@ -186,6 +189,7 @@ def _wrap_mutations(cls: type[SqliteStore]) -> type[SqliteStore]:
         "get_assistant_session", "get_sheet_cache", "list_sheet_charts", "get_sheet_chart",
         "get_pdf_folder_store",
         "get_document_folder_store",
+        "get_project_group_store",
     }
     for name in dir(MemoryStore):
         if name.startswith("_") or name in skip or name in reads:

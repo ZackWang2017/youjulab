@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('youju', {
   isDesktop: true,
   platform: process.platform,
   appVersion: ipcRenderer.sendSync('youju:version'),
+  checkVersion: () => ipcRenderer.invoke('youju:check-version'),
+  restartForUpdate: () => ipcRenderer.invoke('youju:restart-for-update'),
   officeApiBase: ipcRenderer.sendSync('youju:office-api-base') || '',
   mcpApiBase: ipcRenderer.sendSync('youju:mcp-api-base') || '',
   getConfig: () => ipcRenderer.invoke('youju:get-config'),

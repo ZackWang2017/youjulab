@@ -7,11 +7,15 @@ export interface SecurityHit {
   security_type?: string | null;
 }
 
+export type PortfolioKind = 'holding' | 'paper';
+
 export interface Portfolio {
   id: number;
   owner_id: string;
   name: string;
   base_currency: string;
+  /** holding 是真实持仓，paper 是模拟仓。旧服务端没有这个字段。 */
+  kind?: PortfolioKind;
   created_at: string;
   updated_at: string;
 }
@@ -148,7 +152,14 @@ export interface PortfolioStats {
     ytd_outflow_cny: string | null;
     ytd_profit_cny: string | null;
   };
-  xirr: { current: string | null; as_of: string };
+  xirr: {
+    current: string | null;
+    as_of: string;
+    /** 从首次按市值入账到今天的天数 */
+    span_days?: number;
+    /** false 时 current 是区间收益，不满一年不年化 */
+    annualized?: boolean;
+  };
   /** 年化波动率与夏普比率（基于每日净值收益率，252 个交易日年化） */
   risk: {
     volatility: string | null;
@@ -211,6 +222,30 @@ export interface BuyBody {
   note?: string;
   target_allocation_pct?: string;
   settle_with_cash?: boolean;
+  /** 用组合现金结算时的扣款／入账币种；异于报价币种时服务端按汇率换汇 */
+  settle_currency?: string;
+}
+
+export interface BasketLine {
+  ticker_code: string;
+  name?: string;
+  price: string;
+  /** ratio：按资金比例计算数量；shares：按填写的数量反推比例。 */
+  basis: 'ratio' | 'shares';
+  ratio?: string;
+  shares?: string;
+}
+
+export interface BasketBody {
+  total: string;
+  occurred_at?: string;
+  lines: BasketLine[];
+}
+
+export interface QuotePrice {
+  ticker_code: string;
+  currency: string;
+  price: string | null;
 }
 
 export interface TransactionBody {
@@ -222,6 +257,7 @@ export interface TransactionBody {
   note?: string;
   target_allocation_pct?: string;
   settle_with_cash?: boolean;
+  settle_currency?: string;
   /** 分红来源标的，仅 action=dividend 时使用 */
   source_ticker?: string;
 }
@@ -232,8 +268,14 @@ const overview = '/api/portfolio/overview';
 const scope = (id: number, tail: string) => (isAllPortfolios(id) ? `${overview}/${tail}` : `${base}/${id}/${tail}`);
 
 export const portfolioApi = {
-  list: () => remoteJson<{ portfolios: Portfolio[] }>(base).then(r => r.portfolios),
-  create: (name: string) => remoteJson<Portfolio>(base, { method: 'POST', body: JSON.stringify({ name }) }),
+  list: async (kind: PortfolioKind = 'holding') => {
+    const response = await remoteJson<{ portfolios: Portfolio[]; kind?: string }>(`${base}?kind=${kind}`);
+    if (kind === 'paper' && response.kind !== 'paper') {
+      throw new Error('远程服务还没有模拟仓接口，请重启 mcp-server 后再试。');
+    }
+    return response.portfolios;
+  },
+  create: (name: string, kind: PortfolioKind = 'holding') => remoteJson<Portfolio>(base, { method: 'POST', body: JSON.stringify({ name, kind }) }),
   rename: (id: number, name: string) => remoteJson<Portfolio>(`${base}/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
   remove: (id: number) => remoteJson<{ ok: boolean }>(`${base}/${id}`, { method: 'DELETE' }),
   holdings: (id: number, refresh = true) => remoteJson<HoldingsOverview>(`${scope(id, 'holdings')}?refresh=${refresh ? 1 : 0}`),
@@ -249,4 +291,67 @@ export const portfolioApi = {
   tasks: () => remoteJson<{ tasks: ScheduledTask[]; history: Array<Record<string, string | null>> }>('/api/scheduler/tasks'),
   runTask: (name: string) => remoteJson<Record<string, unknown>>(`/api/scheduler/tasks/${encodeURIComponent(name)}/run`, { method: 'POST' }),
   searchSecurities: (q: string) => remoteJson<{ data?: { items?: SecurityHit[] } }>(`/api/financial/securities/search?q=${encodeURIComponent(q)}`).then(r => r.data?.items || []),
+  quotes: (tickers: string[]) => remoteJson<{ quotes: QuotePrice[] }>(`/api/portfolio/quotes?tickers=${encodeURIComponent(tickers.join(','))}`).then(r => r.quotes),
+  openBasket: (id: number, body: BasketBody) => remoteJson<{ ok: boolean; count: number }>(`${base}/${id}/basket`, { method: 'POST', body: JSON.stringify(body) }),
+  backtests: (id: number) => remoteJson<{ backtests: BacktestSaved[] }>(`${base}/${id}/backtests`).then(r => r.backtests),
+  createBacktest: (id: number, body: BacktestRequest) => remoteJson<BacktestResult>(`${base}/${id}/backtests`, { method: 'POST', body: JSON.stringify(body) }),
+  backtest: (id: number, backtestId: number) => remoteJson<BacktestResult>(`${base}/${id}/backtests/${backtestId}`),
+  deleteBacktest: (id: number, backtestId: number) => remoteJson<{ ok: boolean }>(`${base}/${id}/backtests/${backtestId}`, { method: 'DELETE' }),
 };
+
+export type BacktestMode = 'months' | 'years' | 'calendar';
+
+export type BacktestRebalance = 'month' | 'quarter' | 'year';
+
+export interface BacktestRequest {
+  name?: string;
+  mode: BacktestMode;
+  months?: number;
+  years?: number;
+  start_year?: number;
+  end_year?: number;
+  rebalance?: BacktestRebalance;
+  lot_size?: number;
+}
+
+export interface BacktestSaved {
+  id: number;
+  name: string;
+  mode: BacktestMode;
+  months: number | null;
+  years: number | null;
+  start_year: number | null;
+  end_year: number | null;
+  rebalance?: BacktestRebalance | null;
+  lot_size?: number | null;
+  created_at: string;
+}
+
+export interface BacktestPoint {
+  date: string;
+  nav: string;
+  daily_return: string | null;
+  cumulative_return: string;
+  total_value_cny: string;
+}
+
+export interface BacktestResult {
+  backtest: BacktestSaved;
+  period_label: string;
+  window: { start: string; end: string; actual_start: string };
+  source: string;
+  weights: Array<{ ticker_code: string; name: string; market_code: string; weight: string; kind: 'security' | 'cash' }>;
+  summary: {
+    nav: string;
+    total_value_cny: string;
+    initial_value_cny: string;
+    period_return: string;
+    annualized_return: string | null;
+    max_drawdown: string;
+    volatility: string | null;
+    trading_days: number;
+    rebalance_count?: number;
+  };
+  series: BacktestPoint[];
+  notes: string[];
+}

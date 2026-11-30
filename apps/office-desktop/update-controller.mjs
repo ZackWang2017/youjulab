@@ -29,6 +29,14 @@ export class UpdateController {
   async run() {
     if (!this.base || !this.app.isPackaged || !['darwin', 'win32'].includes(process.platform)
       || !['arm64', 'x64'].includes(process.arch) || (process.platform === 'win32' && process.arch !== 'x64')) return;
+    const result = await this.lookup();
+    if (this.finished) return;
+    if (!result.release) {
+      if (result.error) console.warn('[youju] release check unavailable; starting existing version');
+      this.finished = true;
+      return;
+    }
+    this.available(result);
     this.window = new this.BrowserWindow({ width: 620, height: 600, minWidth: 400, minHeight: 480,
       title: '有据 · 软件更新', show: false, autoHideMenuBar: true,
       webPreferences: { preload: path.join(this.directory, 'update-window', 'preload.cjs'),
@@ -47,7 +55,6 @@ export class UpdateController {
     this.wait = new Promise(resolve => { this.resolve = resolve; });
     await this.window.loadFile(path.join(this.directory, 'update-window', 'index.html'));
     this.window.show();
-    await this.check();
     return this.wait;
   }
 
@@ -58,17 +65,25 @@ export class UpdateController {
     this.resolve?.();
   }
 
+  lookup() {
+    return checkRelease({ base: this.base, version: this.app.getVersion(),
+      platform: process.platform, arch: process.arch, cacheFile: path.join(this.app.getPath('userData'), 'update-state.json') });
+  }
+
+  available(result) {
+    this.send({ phase: 'available', release: result.release, percent: 0, error: result.offline ? '版本服务暂不可达，已保留上次确认的强更要求。' : '',
+      message: result.release.mandatory ? '此版本需要更新后才能进入工作区。' : '有新版本可用，你也可以暂不更新。' });
+  }
+
   async check() {
     this.send({ phase: 'checking', error: '', message: '正在检查版本…' });
-    const result = await checkRelease({ base: this.base, version: this.app.getVersion(),
-      platform: process.platform, arch: process.arch, cacheFile: path.join(this.app.getPath('userData'), 'update-state.json') });
+    const result = await this.lookup();
     if (!result.release) {
       if (result.error) console.warn('[youju] release check unavailable; starting existing version');
       this.finish();
       return;
     }
-    this.send({ phase: 'available', release: result.release, percent: 0, error: result.offline ? '版本服务暂不可达，已保留上次确认的强更要求。' : '',
-      message: result.release.mandatory ? '此版本需要更新后才能进入工作区。' : '有新版本可用，你也可以暂不更新。' });
+    this.available(result);
   }
 
   async action(action) {

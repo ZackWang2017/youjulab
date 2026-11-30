@@ -28,6 +28,8 @@ def register_routes(app, base_provider, pool_factory=_default_pool):
                 raise HTTPException(403, '仅允许本机桌面页面访问。')
         if any(part in ('.', '..') for part in remote_path.split('/')) or '%' in remote_path:
             raise HTTPException(400, '无效的服务路径。')
+        if remote_path == 'account/model-credentials' or remote_path.startswith('account/model-credentials/'):
+            raise HTTPException(404, '不存在。')
         base = base_provider().rstrip('/')
         parsed = urlparse(base)
         if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:

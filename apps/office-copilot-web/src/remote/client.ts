@@ -120,6 +120,40 @@ export async function remoteJson<T>(path: string, init: RequestInit = {}): Promi
   return data as T;
 }
 
+export function analysisWeb() {
+  return typeof window !== 'undefined' && Boolean(window.__YOUJU_ANALYSIS_WEB__);
+}
+
+/** 分析网页的模型流只打 mcp-server，不经过桌面办公服务。 */
+export async function remoteStream(path: string, body: unknown, onEvent: (event: Record<string, any>) => void) {
+  const response = await remoteFetch(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(errorMessage(data, response.status));
+  }
+  if (!response.body) throw new Error('模型没有返回内容。');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split('\n\n');
+    buffer = chunks.pop() || '';
+    for (const chunk of chunks) {
+      const line = chunk.split('\n').find(item => item.startsWith('data: '));
+      if (!line) continue;
+      const event = JSON.parse(line.slice(6));
+      if (event.type === 'error') throw new Error(event.error || '模型请求失败。');
+      onEvent(event);
+    }
+  }
+}
+
 export async function remoteHealthy() {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 2500);
@@ -161,10 +195,16 @@ export async function changeRemotePassword(currentPassword: string, newPassword:
 
 declare global {
   interface Window {
+    __YOUJU_ANALYSIS_WEB__?: boolean;
     youju?: {
       isDesktop?: boolean;
       platform?: string;
       appVersion?: string;
+      checkVersion?: () => Promise<{
+        currentVersion: string; latestVersion?: string | null; configured: boolean;
+        available: boolean; offline?: boolean; error?: string; notes?: string;
+      }>;
+      restartForUpdate?: () => Promise<{ ok: boolean }>;
       /** Electron 注入的本机 office-backend 根地址，例如 http://127.0.0.1:54321 */
       officeApiBase?: string;
       /** Configured remote MCP address. */

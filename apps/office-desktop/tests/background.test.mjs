@@ -7,13 +7,26 @@ test('close hides without terminating; explicit quit permits destruction', () =>
   const window = new EventEmitter();
   let quitting = false, hidden = 0, prevented = 0;
   window.hide = () => hidden++;
-  hideOnClose(window, () => quitting);
+  hideOnClose(window, () => quitting, { platform: 'win32' });
   window.emit('close', { preventDefault: () => prevented++ });
   assert.equal(hidden, 1); assert.equal(prevented, 1);
   quitting = true;
   window.emit('close', { preventDefault: () => prevented++ });
   assert.equal(hidden, 1); assert.equal(prevented, 1);
 });
+
+test('macOS close uses app.hide so Cmd+Tab keeps the app', () => {
+  const window = new EventEmitter();
+  let hidden = 0, appHidden = 0, prevented = 0;
+  window.hide = () => hidden++;
+  const app = { hide: () => appHidden++ };
+  hideOnClose(window, () => false, { app, platform: 'darwin' });
+  window.emit('close', { preventDefault: () => prevented++ });
+  assert.equal(prevented, 1);
+  assert.equal(appHidden, 1);
+  assert.equal(hidden, 0);
+});
+
 test('tray left click opens; right click exposes only Quit', () => {
   class Tray extends EventEmitter { setToolTip() {} popUpContextMenu(menu) { this.menu = menu; } }
   let opened = 0, quit = 0;

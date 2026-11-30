@@ -1,7 +1,9 @@
 """东方财富 datacenter 港股财报拉取，写入 financial_statements 表。
 
 数据源：https://datacenter.eastmoney.com/securities/api/data/v1/get
-不依赖 AKShare；数值保留原始 HKD 最小单位，入库单位字段为「元」。
+不依赖 AKShare。取的是 _PC 报表：不论公司以什么币种列报，金额都已由东方财富按期末汇率折成
+人民币，单位为元，接口不带币种字段，入库时币种记为 CNY。
+入库时按证券市场把源科目映射到标准报表项目，保存项目编号和标准名称。
 
 用法（在 mcp-server 目录下）：
   ../.venv/bin/python financial-data-service/repository/eastmoney_repository.py --ticker 00700.HK
@@ -23,8 +25,11 @@ from typing import Iterable, Iterator
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db.connection import get_connection
+
+import standard_item_repository as standard_items  # noqa: E402
 
 EM_DATACENTER_URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
 EM_REFERER = "https://quote.eastmoney.com/"
@@ -47,6 +52,9 @@ STATEMENT_REPORTS: dict[str, str] = {
     "利润表": "RPT_HKF10_FN_INCOME_PC",
     "现金流量表": "RPT_HKF10_FN_CASHFLOW_PC",
 }
+# _PC 报表的金额是折算后的人民币。
+HK_CURRENCY = "CNY"
+CURRENCY_NAMES = {"人民币": "CNY", "港元": "HKD", "港币": "HKD", "美元": "USD", "欧元": "EUR", "英镑": "GBP", "日元": "JPY"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +70,16 @@ class FinancialStatementRecord:
     standard_value: Decimal | None
     source_unit: str
     standard_unit: str
+    source_item_code: str | None = None  # 源数据的科目编码或字段名，用于映射标准项目
+    currency: str | None = None          # 下载到的金额币种
+
+
+def currency_code(raw: object, name: object = None) -> str | None:
+    """把接口返回的币种代码或中文名统一成三位代码。"""
+    code = str(raw or "").strip().upper()
+    if len(code) == 3 and code.isalpha():
+        return code
+    return CURRENCY_NAMES.get(str(name or raw or "").strip())
 
 
 def normalize_ticker(code: str) -> str:
@@ -118,11 +136,13 @@ class EastMoneyHkClient:
         secucode: str,
         page_number: int,
         page_size: int = EM_PAGE_SIZE,
+        filter_field: str = "SECUCODE",
+        extra_filter: str = "",
     ) -> dict:
         params = {
             "reportName": report_name,
             "columns": "ALL",
-            "filter": f'(SECUCODE="{secucode}")',
+            "filter": f'({filter_field}="{secucode}"){extra_filter}',
             "pageNumber": page_number,
             "pageSize": page_size,
             "sortTypes": -1,
@@ -155,8 +175,13 @@ class EastMoneyHkClient:
         secucode: str,
         item_category: str,
         report_name: str,
+        filter_field: str = "SECUCODE",
+        extra_filter: str = "",
     ) -> Iterator[dict]:
-        first = self._get_page(report_name=report_name, secucode=secucode, page_number=1)
+        first = self._get_page(
+            report_name=report_name, secucode=secucode, page_number=1,
+            filter_field=filter_field, extra_filter=extra_filter,
+        )
         pages = int(first.get("pages") or 1)
         rows = first.get("data") or []
         for row in rows:
@@ -167,23 +192,31 @@ class EastMoneyHkClient:
                 report_name=report_name,
                 secucode=secucode,
                 page_number=page_number,
+                filter_field=filter_field,
+                extra_filter=extra_filter,
             )
             for row in result.get("data") or []:
                 yield row
 
-    def fetch_latest_row(self, *, report_name: str, secucode: str) -> dict | None:
+    def fetch_latest_row(self, *, report_name: str, secucode: str, filter_field: str = "SECUCODE") -> dict | None:
         """按报告期倒序取最新一行，供增量检查，不拉全表。"""
         result = self._get_page(
             report_name=report_name,
             secucode=secucode,
             page_number=1,
             page_size=1,
+            filter_field=filter_field,
         )
         rows = result.get("data") or []
         return rows[0] if rows else None
 
 
-def row_to_record(row: dict, *, ticker_code: str, item_category: str) -> FinancialStatementRecord | None:
+def row_to_record(
+    row: dict,
+    *,
+    ticker_code: str,
+    item_category: str,
+) -> FinancialStatementRecord | None:
     item_name = str(row.get("STD_ITEM_NAME") or "").strip()
     if not item_name:
         return None
@@ -211,6 +244,8 @@ def row_to_record(row: dict, *, ticker_code: str, item_category: str) -> Financi
         standard_value=amount,
         source_unit=UNIT_YUAN,
         standard_unit=UNIT_YUAN,
+        source_item_code=str(row.get("STD_ITEM_CODE") or "").strip() or None,
+        currency=HK_CURRENCY,
     )
 
 
@@ -242,35 +277,48 @@ def fetch_hk_financial_statements(
     return records
 
 
+def statement_row(item: FinancialStatementRecord) -> tuple:
+    """一条入库记录。源科目能对应到标准项目时写入项目编号和标准名称，否则沿用源名称、编号留空。"""
+    mapped = standard_items.resolve_for_storage(
+        item.market_code, item.item_category, item.source_item_name, item.source_item_code,
+    )
+    code, name = mapped if mapped else (None, item.standard_item_name)
+    klass = standard_items.market_class(item.market_code)
+    currency = item.currency or standard_items.DEFAULT_CURRENCY.get(klass or "")
+    return (
+        item.ticker_code,
+        item.market_code,
+        item.fiscal_year,
+        item.report_period,
+        item.item_category,
+        item.source_item_name,
+        name,
+        item.source_value,
+        item.standard_value,
+        item.source_unit,
+        item.standard_unit,
+        code,
+        currency,
+    )
+
+
 def save_financial_statements(records: Iterable[FinancialStatementRecord]) -> int:
-    rows = [
-        (
-            item.ticker_code,
-            item.market_code,
-            item.fiscal_year,
-            item.report_period,
-            item.item_category,
-            item.source_item_name,
-            item.standard_item_name,
-            item.source_value,
-            item.standard_value,
-            item.source_unit,
-            item.standard_unit,
-        )
-        for item in records
-    ]
-    if not rows:
+    items = list(records)
+    if not items:
         return 0
+    standard_items.ensure_schema()
+    rows = [statement_row(item) for item in items]
 
     sql = """
         INSERT INTO financial_statements (
             ticker_code, market_code, fiscal_year, report_period, item_category,
             source_item_name, standard_item_name,
-            source_value, standard_value, source_unit, standard_unit
+            source_value, standard_value, source_unit, standard_unit,
+            standard_item_code, currency
         )
         VALUES (
             %s, %s::market_code_enum, %s, %s::report_period_enum, %s::item_category_enum,
-            %s, %s, %s, %s, %s, %s
+            %s, %s, %s, %s, %s, %s, %s, %s
         )
         ON CONFLICT (ticker_code, fiscal_year, report_period, item_category, source_item_name)
         DO UPDATE SET
@@ -280,6 +328,8 @@ def save_financial_statements(records: Iterable[FinancialStatementRecord]) -> in
             standard_value = EXCLUDED.standard_value,
             source_unit = EXCLUDED.source_unit,
             standard_unit = EXCLUDED.standard_unit,
+            standard_item_code = EXCLUDED.standard_item_code,
+            currency = COALESCE(EXCLUDED.currency, financial_statements.currency),
             updated_at = NOW()
     """
     with get_connection() as conn:

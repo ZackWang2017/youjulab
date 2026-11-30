@@ -48,6 +48,27 @@ class UserBackupTests(unittest.TestCase):
         export_user(self.office,self.vectors,self.files,'a@example.com','remote-a',self.out)
         return json.loads((self.out/'user-data.json').read_text())
 
+    def test_project_groups_are_backed_up_and_restored_per_user(self):
+        with sqlite3.connect(self.office) as conn:
+            for uid in ('a', 'b'):
+                self.put(conn, 'project_groups', uid, {'id': uid, 'user_id': uid, 'folders': [{'id': uid+'group', 'name': '分组-'+uid}], 'placements': {uid+'p': uid+'group'}})
+        payload = self.export()
+        self.assertEqual(len(payload['tables']['project_groups']), 1)
+        self.assertEqual(payload['tables']['project_groups'][0]['user_id'], 'a')
+        with sqlite3.connect(self.office) as conn:
+            conn.execute("DELETE FROM project_groups WHERE id='a'")
+        self.restore()
+        with sqlite3.connect(self.office) as conn:
+            rows = {key: json.loads(value) for key, value in conn.execute('SELECT id,data FROM project_groups')}
+        self.assertEqual(rows['a']['placements'], {'ap': 'agroup'})
+        self.assertEqual(rows['b']['placements'], {'bp': 'bgroup'})
+
+    def test_older_backup_without_project_groups_can_restore(self):
+        payload = self.export()
+        del payload['tables']['project_groups']
+        (self.out/'user-data.json').write_text(json.dumps(payload))
+        self.restore()
+
     def restore(self):
         return restore_user(self.office,self.vectors,self.files,'a@example.com','remote-a',self.out)
 
@@ -86,44 +107,43 @@ class UserBackupTests(unittest.TestCase):
         self.assertEqual(payload['tables']['user_model_configs'][0]['user_id'],'a')
 
     def add_information(self):
-        from information.repository.information_repository import initialize_schema
         with sqlite3.connect(self.office) as conn:
-            initialize_schema(conn)
+            conn.executescript("CREATE TABLE information_groups(id INTEGER PRIMARY KEY,owner_id TEXT,name TEXT,kind TEXT); CREATE TABLE information_items(id INTEGER PRIMARY KEY,owner_id TEXT,group_id INTEGER,source_kind TEXT,source_name TEXT,title TEXT,fetched_date TEXT);")
             for index, uid in enumerate(('a', 'b'), 1):
                 conn.execute('INSERT INTO information_groups (id,owner_id,name,kind) VALUES (?,?,?,?)',
                              (index, uid, 'news-'+uid, 'finance_api'))
                 conn.execute('INSERT INTO information_items (id,owner_id,group_id,source_kind,source_name,title,fetched_date) VALUES (?,?,?,?,?,?,?)',
                              (index, uid, index, 'finance_api', 'source', 'news-item-'+uid, '2026-11-11'))
 
-    def test_information_backed_up_and_restored_per_user(self):
+    def test_retired_local_information_is_not_backed_up_or_restored(self):
         self.add_information()
         payload = self.export()
-        self.assertEqual(len(payload['information']['information_groups']), 1)
-        self.assertEqual(payload['information']['information_items'][0]['title'], 'news-item-a')
+        self.assertNotIn('information', payload)
         self.assertNotIn('news-item-b', json.dumps(payload))
         with sqlite3.connect(self.office) as conn:
             conn.execute("UPDATE information_items SET title='changed-' || owner_id")
         self.restore()
         with sqlite3.connect(self.office) as conn:
             self.assertEqual(conn.execute('SELECT title FROM information_items ORDER BY id').fetchall(),
-                             [('news-item-a',), ('changed-b',)])
+                             [('changed-a',), ('changed-b',)])
 
     def test_old_backup_keeps_current_information(self):
         self.add_information()
         payload = self.export()
-        del payload['information']
+        payload.pop('information', None)
         (self.out/'user-data.json').write_text(json.dumps(payload))
         self.restore()
         with sqlite3.connect(self.office) as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM information_items').fetchone()[0], 2)
 
-    def test_foreign_information_restore_is_rejected(self):
+    def test_legacy_information_payload_is_ignored(self):
         self.add_information()
         payload = self.export()
-        payload['information']['information_items'][0]['owner_id'] = 'b'
+        payload['information'] = {'information_items': [{'owner_id': 'b'}]}
         (self.out/'user-data.json').write_text(json.dumps(payload))
-        with self.assertRaisesRegex(ValueError, '其他账号'):
-            self.restore()
+        self.restore()
+        with sqlite3.connect(self.office) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM information_items').fetchone()[0], 2)
 
     def test_restore_only_changes_selected_user(self):
         self.export()

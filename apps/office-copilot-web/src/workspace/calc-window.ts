@@ -2,6 +2,7 @@ import jspreadsheet from 'jspreadsheet-ce';
 import 'jspreadsheet-ce/dist/jspreadsheet.css';
 import 'jsuites/dist/jsuites.css';
 import { saved } from '../context/types';
+import { applyRef, evaluateCalcFormula, parseNumericInput } from './calc-formula';
 
 const COLS = 6;
 const ROWS = 12;
@@ -48,26 +49,20 @@ function paintCell(
   const format = formats.get(formatKey(x, y)) ?? 'accounting';
   if (raw.startsWith('=')) {
     try {
-      const result = Number(instance.executeFormula(raw, x, y));
+      const result = evaluateCalcFormula(raw, ref => {
+        const coords = jspreadsheet.helpers.getCoordsFromCellName(ref);
+        if (!coords || coords[1] == null) return '';
+        const value = instance.getValueFromCoords(coords[0], coords[1], false);
+        return value == null ? '' : String(value);
+      });
       cell.textContent = formatNumber(result, format);
     } catch {
       cell.textContent = '#ERR';
     }
     return;
   }
-  const num = Number(raw.replace(/,/g, ''));
-  cell.textContent = Number.isFinite(num) ? formatNumber(num, format) : raw;
-}
-
-function applyRef(formula: string, label: string, extend: boolean) {
-  if (extend) {
-    return formula.replace(/(\$?[A-Z]+\$?\d+)(?::\$?[A-Z]+\$?\d+)?\s*$/i, `$1:${label}`);
-  }
-  if (/[+\-*/(:,]\s*$/.test(formula) || /^=\s*$/.test(formula)) return formula + label;
-  if (/\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?\s*$/i.test(formula)) {
-    return formula.replace(/\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?\s*$/i, label);
-  }
-  return formula + label;
+  const num = parseNumericInput(raw);
+  cell.textContent = num == null ? raw : formatNumber(num, format);
 }
 
 function editorInput(cell: HTMLTableCellElement) {
@@ -135,7 +130,7 @@ export function openCalcWindow(
       <button type="button" class="calc-clear" id="calc-clear">清空</button>
     </div>
     <div class="calc-sheet"></div>
-    <p class="calc-hint">Jspreadsheet：输入 = 后点选单元格作为计算因子，Shift+点选形成区域</p>`;
+    <p class="calc-hint">Jspreadsheet：输入 = 后点选单元格；Shift+点选区域自动求和；或输入 =A1+A2</p>`;
   document.body.append(win);
   windowEl = win;
 
@@ -171,6 +166,13 @@ export function openCalcWindow(
       addr.textContent = jspreadsheet.helpers.getCellNameFromCoords(x, y);
       formatSelect.value = formats.get(formatKey(x, y)) ?? 'accounting';
       sheet = instance;
+    },
+    onbeforechange: (_instance, _cell, _x, _y, value) => {
+      if (typeof value !== 'string') return value;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.startsWith('=')) return value;
+      const num = parseNumericInput(trimmed);
+      return num == null ? value : String(num);
     },
     onchange: () => { if (ready) saveStore(); },
     onafterchanges: () => { if (ready) saveStore(); },

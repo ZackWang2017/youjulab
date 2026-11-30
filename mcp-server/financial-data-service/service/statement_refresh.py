@@ -29,11 +29,12 @@ for _path in (str(MCP_ROOT), str(REPO_DIR), str(SERVICE_DIR)):
 
 import a_share_statement_repository as a_share  # noqa: E402
 import eastmoney_repository as em  # noqa: E402
+import us_statement_repository as us  # noqa: E402
 from statement_repository import list_latest_statement_coverage  # noqa: E402
 
 PERIOD_RANK = {"1季报": 1, "2季报": 2, "3季报": 3, "4季报": 4, "年报": 5}
 REQUIRED_CATEGORIES = ("资产负债表", "利润表", "现金流量表")
-SUPPORTED_MARKETS = {"SH", "SZ", "BJ", "HK"}
+SUPPORTED_MARKETS = {"SH", "SZ", "BJ", "HK", "US"}
 
 ACTION_SKIP = "已是最新"
 ACTION_REFRESH = "已补齐"
@@ -117,6 +118,8 @@ def probe_eastmoney_latest(
     *,
     client: em.EastMoneyHkClient,
 ) -> tuple[int, str] | None:
+    if market == us.MARKET_US:
+        return us.probe_latest_period(ticker_code, client=client)
     reports = a_share.A_SHARE_REPORTS if market in a_share.A_SHARE_MARKETS else em.STATEMENT_REPORTS
     best: tuple[int, str] | None = None
     errors: list[str] = []
@@ -182,6 +185,8 @@ def _probe(ticker_code: str, market: str) -> tuple[tuple[int, str] | None, str |
 def _sync(ticker_code: str, market: str, *, source: str) -> dict[str, Any]:
     if market == "HK":
         return em.sync_hk_financial_statements(ticker_code)
+    if market == us.MARKET_US:
+        return us.sync_us_financial_statements(ticker_code)
     return a_share.sync_a_share_financial_statements(ticker_code, source=source)
 
 

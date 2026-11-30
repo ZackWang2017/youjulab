@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from assistant import iter_chat_events, strip_thinking
-from config import ROOT
+from skills import skill_template_path
 from model_runtime import model_name
 from sheet_cache import detail_surrounding, structure_fingerprint
 
@@ -52,9 +52,10 @@ def _chart_messages(cache: dict, description: str, selection: dict | None) -> li
         "profile": str(cache.get("profile") or "")[:4000],
         "selection": _selection_payload(selection),
     }
-    skill = ROOT / "skills" / "spreadsheet-chart" / "SKILL.md"
-    if not skill.is_file():
-        raise ValueError("图表生成技能文件缺失。")
+    try:
+        skill = skill_template_path("skills/spreadsheet-chart/SKILL.md")
+    except FileNotFoundError:
+        raise ValueError("图表生成技能文件缺失。") from None
     return [
         {"role": "system", "content": skill.read_text(encoding="utf-8")},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},

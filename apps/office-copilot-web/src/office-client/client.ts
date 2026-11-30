@@ -234,14 +234,15 @@ export const office = {
     const opts: PdfFileOptions = typeof revisionOrOpts === 'number'
       ? { ...(maybeOpts || {}), revision: revisionOrOpts }
       : (revisionOrOpts || {});
-    let entry = pdfInflight.get(id);
+    const key = pdfCacheKey(id, opts.revision);
+    let entry = pdfInflight.get(key);
     if (!entry) {
       const waiters = new Set<PdfFileOptions>([opts]);
       const promise = fetchPdfFile(id, waiters).finally(() => {
-        if (pdfInflight.get(id)?.promise === promise) pdfInflight.delete(id);
+        if (pdfInflight.get(key)?.promise === promise) pdfInflight.delete(key);
       });
       entry = { promise, waiters };
-      pdfInflight.set(id, entry);
+      pdfInflight.set(key, entry);
       return promise;
     }
     entry.waiters.add(opts);

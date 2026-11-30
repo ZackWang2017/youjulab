@@ -87,9 +87,9 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(action, "fail")
         self.assertIn("检查远程财报失败", reason)
 
-    def test_us_is_skipped(self):
+    def test_unknown_market_is_skipped(self):
         action, reason = refresh.decide_refresh(
-            market="US",
+            market="其他",
             categories=set(),
             local=(2026, "年报"),
             remote=None,
@@ -97,10 +97,33 @@ class DecideTests(unittest.TestCase):
             force=True,
         )
         self.assertEqual(action, "unsupported")
-        self.assertIn("US", reason)
+        self.assertIn("其他", reason)
+
+    def test_us_refreshes_when_remote_is_newer(self):
+        action, _reason = refresh.decide_refresh(
+            market="US",
+            categories={"资产负债表", "利润表", "现金流量表"},
+            local=(2025, "年报"),
+            remote=(2026, "1季报"),
+            probe_error=None,
+            force=False,
+        )
+        self.assertEqual(action, "refresh")
 
 
 class ProbeTests(unittest.TestCase):
+    def test_us_probe_reads_fiscal_year_from_balance_sheet(self):
+        calls = []
+
+        class _Client:
+            def fetch_latest_row(self, *, report_name: str, secucode: str, filter_field: str = "SECUCODE"):
+                calls.append((report_name, secucode, filter_field))
+                return {"REPORT_DATE": "2025-12-27 00:00:00", "REPORT": "2026/Q1", "DATE_TYPE_CODE": "003"}
+
+        period = refresh.probe_eastmoney_latest("AAPL.US", "US", client=_Client())
+        self.assertEqual(period, (2026, "1季报"))
+        self.assertEqual(calls, [("RPT_USF10_FN_BALANCE", "AAPL", "SECURITY_CODE")])
+
     def test_takes_the_newest_of_three_statements(self):
         rows = {
             "RPT_F10_FINANCE_GBALANCE": {"REPORT_DATE": "2026-03-31", "REPORT_TYPE": "一季报"},

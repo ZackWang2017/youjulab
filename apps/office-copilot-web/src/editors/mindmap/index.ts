@@ -3,6 +3,7 @@ import type { MindElixirData, NodeObj } from 'mind-elixir';
 import { zh_CN } from 'mind-elixir/i18n';
 import 'mind-elixir/style.css';
 import './style.css';
+import { assetLink, bindMindmapAssetLinks } from './asset-links';
 import { download, type EditorAdapter, type Patch } from '../../context/types';
 
 type MapData = MindElixirData & { format?: string };
@@ -194,6 +195,11 @@ export function mountMindmap(
     scaleMin: 0.2,
     scaleMax: 2.5,
     scaleSensitivity: 0.15,
+  });
+
+  const assetLinks = bindMindmapAssetLinks(host, ref => {
+    const topic = selectedTopic();
+    if (topic) void mind.reshapeNode(topic, { hyperLink: assetLink(ref.assetId) });
   });
 
   /** 聚焦时 getData() 返回进入聚焦前的整棵树。换文档时必须丢掉这份备份，否则会写进下一张导图。 */
@@ -476,6 +482,7 @@ export function mountMindmap(
 
   return {
     async load(asset) {
+      assetLinks.close();
       loading = true;
       closeNoteBubble();
       leaveFocus();

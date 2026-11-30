@@ -50,13 +50,21 @@ class EnsureTests(unittest.TestCase):
         self.assertIn("不在证券库中", first["message"])
         self.assertEqual(second["message"], first["message"])
 
-    def test_us_has_no_statement_source(self):
+    def test_us_routes_to_us_sync(self):
         with patch.object(ensure, "statement_ticker_exists", return_value=False), \
-             patch.object(ensure, "_sync_market") as sync:
+             patch.object(ensure, "security_exists", return_value=True), \
+             patch.object(ensure, "_sync_market", return_value={"saved": 9, "data_source": "东方财富"}) as sync:
+            result = ensure.ensure_statements("aapl")
+        sync.assert_called_once_with("AAPL.US", "US")
+        self.assertEqual(result["status"], "fetched")
+
+    def test_us_fund_without_statements_is_unavailable(self):
+        with patch.object(ensure, "statement_ticker_exists", return_value=False), \
+             patch.object(ensure, "security_exists", return_value=True), \
+             patch.object(ensure, "_sync_market", return_value={"saved": 0, "data_source": "东方财富"}):
             result = ensure.ensure_statements("SPY.US")
-        sync.assert_not_called()
         self.assertEqual(result["status"], "unavailable")
-        self.assertIn("暂无美股财报数据源", result["message"])
+        self.assertIn("远程没有返回", result["message"])
 
     def test_hk_routes_to_hk_sync(self):
         with patch.object(ensure, "statement_ticker_exists", return_value=False), \

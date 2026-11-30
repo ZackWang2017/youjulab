@@ -45,6 +45,8 @@ QUERY_COLUMNS = (
     "standard_value",
     "source_unit",
     "standard_unit",
+    "standard_item_code",
+    "currency",
     "created_at",
     "updated_at",
 )
@@ -60,6 +62,7 @@ class FinancialStatementQuery:
     source_item_name: str | None = None
     standard_item_name: str | None = None
     currency_unit: str = DEFAULT_CURRENCY_UNIT
+    standard_item_code: str | None = None
 
 
 def _is_set(value: object | None) -> bool:
@@ -126,6 +129,7 @@ def _normalize_query(query: FinancialStatementQuery) -> FinancialStatementQuery:
         source_item_name=_strip_text(query.source_item_name),
         standard_item_name=_strip_text(query.standard_item_name),
         currency_unit=normalize_currency_unit(query.currency_unit),
+        standard_item_code=_strip_text(query.standard_item_code),
     )
 
 
@@ -164,6 +168,10 @@ def _build_where(query: FinancialStatementQuery) -> tuple[str, list[Any]]:
         conditions.append("standard_item_name = %s")
         params.append(query.standard_item_name)
 
+    if _is_set(query.standard_item_code):
+        conditions.append("standard_item_code = %s")
+        params.append(query.standard_item_code)
+
     if conditions:
         return " WHERE " + " AND ".join(conditions), params
     return "", params
@@ -200,11 +208,13 @@ def query_financial_statements(
     standard_item_name: str | None = None,
     currency_unit: str = DEFAULT_CURRENCY_UNIT,
     *,
+    standard_item_code: str | None = None,
     query: FinancialStatementQuery | None = None,
 ) -> list[dict[str, Any]]:
     """按条件查询财报数据；空参数不参与过滤。
 
-    ``currency_unit`` 为目标展示单位（元/万元/亿元）。
+    ``currency_unit`` 为目标展示单位（元/万元/亿元），只换算数量级，不做汇率折算；
+    金额币种见返回行的 ``currency``。``standard_item_code`` 按标准报表项目编号过滤。
     当库内单位与目标单位不一致时，自动换算 ``source_value`` / ``standard_value``。
     """
     if query is None:
@@ -217,6 +227,7 @@ def query_financial_statements(
             source_item_name=source_item_name,
             standard_item_name=standard_item_name,
             currency_unit=currency_unit,
+            standard_item_code=standard_item_code,
         )
     query = _normalize_query(query)
 

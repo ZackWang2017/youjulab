@@ -50,6 +50,15 @@ test('strict semantic comparison never downgrades', () => {
   assert.throws(() => validateRelease({ ...release, arch: 'x64' }, base, 'darwin', 'arm64'));
   assert.throws(() => validateRelease({ ...release, download_url: 'https://evil.example/file' }, base, 'darwin', 'arm64'));
 });
+test('manual checks report published version even when the installed version is newer', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'youju-version-status-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const result = await checkRelease({ ...options, version: '1.3.0', cacheFile: path.join(dir, 'cache.json'),
+    fetcher: async () => ({ ok: true, text: async () => JSON.stringify({ release }) }) });
+  assert.equal(result.latestVersion, '1.2.0');
+  assert.equal(result.release, null);
+  assert.equal(result.offline, false);
+});
 test('offline forced policy persists; online withdrawal clears it', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'youju-update-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

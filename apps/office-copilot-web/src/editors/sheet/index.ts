@@ -4,12 +4,15 @@ import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import ZhCN from '@univerjs/preset-sheets-core/locales/zh-CN';
 import { UniverSheetsThreadCommentPreset } from '@univerjs/preset-sheets-thread-comment';
 import ThreadCommentZhCN from '@univerjs/preset-sheets-thread-comment/locales/zh-CN';
+import { UniverSheetsFindReplacePreset } from '@univerjs/preset-sheets-find-replace';
+import FindReplaceZhCN from '@univerjs/preset-sheets-find-replace/locales/zh-CN';
 import { SetStyleCommand } from '@univerjs/sheets';
 import { IMenuManagerService } from '@univerjs/ui';
 import { MessageType } from '@univerjs/design';
 import { PrintIcon } from '@univerjs/icons';
 import '@univerjs/preset-sheets-core/lib/index.css';
 import '@univerjs/preset-sheets-thread-comment/lib/index.css';
+import '@univerjs/preset-sheets-find-replace/lib/index.css';
 import { download, type EditorAdapter } from '../../context/types';
 import { openAiChartAssistant, type ChartResponse, type SavedSheetChart } from './ai-chart';
 import { office } from '../../office-client/client';
@@ -23,7 +26,7 @@ import type { Asset } from '../../workspace/session';
 import { assertSheetContentOwner, sheetBindings } from './asset-binding';
 import { copySheetPath, sheetAssetPath } from './copy-path';
 
-const SHEET_LOCALES = mergeLocales(ZhCN, ThreadCommentZhCN, {
+const SHEET_LOCALES = mergeLocales(ZhCN, ThreadCommentZhCN, FindReplaceZhCN, {
   ui: {
     ...ZhCN.ui,
     ribbon: {
@@ -713,6 +716,7 @@ export function mountSheet(container: HTMLElement, changed: () => void, onDirty:
           },
         }),
         UniverSheetsThreadCommentPreset(),
+        UniverSheetsFindReplacePreset(),
       ],
     });
     univer = created.univer;

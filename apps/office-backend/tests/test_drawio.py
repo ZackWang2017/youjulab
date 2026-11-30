@@ -258,7 +258,8 @@ class DiagramApiTests(unittest.TestCase):
                 self.assertEqual(denied.status_code, 403)
 
     def test_downloaded_skill_is_self_contained(self):
-        text, filename = render_skill('office', 'test-token')
+        text, filename, media = render_skill('office', 'test-token')
+        self.assertEqual(media, 'text/markdown; charset=utf-8')
         self.assertIn('/mcp/diagrams', text)
         self.assertIn('expected_revision', text)
         self.assertNotIn('__ACCESS_TOKEN__', text)

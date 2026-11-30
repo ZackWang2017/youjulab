@@ -145,7 +145,8 @@ def create_app(settings: Settings | None = None, repository=None, backup_reposit
             return RedirectResponse('/login', status_code=303)
         rows = await run_in_threadpool(repo.all)
         return render(request, 'admin.html', releases=rows, error=request.query_params.get('error', ''),
-                      upload_mb=settings.max_upload // 1024**2)
+                      upload_mb=settings.max_upload // 1024**2, upload_bytes=settings.max_upload,
+                      uploaded=request.query_params.get('uploaded') == '1')
 
     @app.post('/admin/logout')
     async def logout(request: Request):
@@ -204,6 +205,7 @@ def create_app(settings: Settings | None = None, repository=None, backup_reposit
     @app.post('/admin/upload/{identifier}')
     async def upload(request: Request, identifier: str):
         admin(request)
+        wants_json = 'application/json' in request.headers.get('accept', '')
         temporary = final = None
         try:
             async with request.form(max_files=1, max_fields=10, max_part_size=1024**2) as form:
@@ -232,15 +234,32 @@ def create_app(settings: Settings | None = None, repository=None, backup_reposit
                                              base64.b64encode(digest.digest()).decode())
                 final = None  # Database now owns the immutable file.
                 if old:
-                    (settings.files / old).unlink(missing_ok=True)
+                    try:
+                        (settings.files / old).unlink(missing_ok=True)
+                    except OSError:
+                        log.warning('Installer saved, but old package cleanup failed: %s', old, exc_info=True)
         except ValueError as exc:
+            if wants_json:
+                return JSONResponse({'error': str(exc)}, status_code=400)
             return admin_error(str(exc))
+        except HTTPException:
+            raise
+        except Exception:
+            log.exception('Installer upload failed: release=%s', identifier)
+            message = '安装包保存失败，请检查服务器安装包目录的写入权限、剩余空间和数据库连接。'
+            if wants_json:
+                return JSONResponse({'error': message}, status_code=500)
+            return admin_error(message)
         finally:
-            if temporary:
-                temporary.unlink(missing_ok=True)
-            if final:
-                final.unlink(missing_ok=True)
-        return RedirectResponse('/admin', status_code=303)
+            for remaining in (temporary, final):
+                if remaining:
+                    try:
+                        remaining.unlink(missing_ok=True)
+                    except OSError:
+                        log.warning('Installer temporary cleanup failed: %s', remaining, exc_info=True)
+        if wants_json:
+            return JSONResponse({'ok': True, 'message': '安装包上传成功。'})
+        return RedirectResponse('/admin?uploaded=1', status_code=303)
 
     def public(row):
         return {'id': row['id'], 'version': row['version'], 'notes': row['notes'], 'mandatory': row['mandatory'],

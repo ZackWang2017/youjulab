@@ -52,7 +52,7 @@ export async function checkRelease({ base, platform, arch, version, cacheFile, f
       await fs.writeFile(temporary, JSON.stringify({ base, release: latest }), { mode: 0o600 });
       await fs.rename(temporary, cacheFile);
     } catch { console.warn('[youju] cannot persist update policy; current online policy still applies'); }
-    return { release: newer(latest, version) ? latest : null, offline: false };
+    return { release: newer(latest, version) ? latest : null, latestVersion: latest?.version || null, offline: false };
   } catch (error) {
     return { release: cached?.mandatory && newer(cached, version) ? cached : null,
       offline: true, error: String(error.message || error) };

@@ -174,6 +174,16 @@ required on end-user machines. Unsigned installers may show SmartScreen/UAC warn
 Set `YOUJU_RELEASE_BASE_URL` **when packaging**. `electron-builder.config.cjs` validates HTTPS
 and writes the address into the packaged application metadata. It is independent of the MCP
 address, cannot be changed by user settings, and contains no database/admin credentials.
+The installed version is shown under Settings > Local and is read from `app.getVersion()`,
+not from a user-editable preference or the server's release label. Manual checking is available
+there; a newer release offers a save-and-restart action to enter the startup updater safely.
+Startup checks are silent unless a strictly newer release exists.
+
+Before packaging a release, set the actual desktop package version (and its lockfile), for example
+`npm version 0.1.4 --no-git-tag-version` in `apps/office-desktop`, then build the installer.
+The version created in admin-server must match that installer version. Changing only the server
+release label does not change the version embedded in an App and causes repeated update offers.
+
 Without the variable, version checking is disabled with a build warning. Development runs
 never download or install real updates.
 
@@ -206,3 +216,10 @@ Legacy full-database archives are retained but not listed or restored by the new
 Server operators must separately back up PostgreSQL, for example with `pg_dump`.
 
 SQLite snapshots use the bundled Python runtime, including on Windows without sqlite3.exe.
+## 资讯存储边界
+
+资讯为远程 MCP 的独立用户功能，与持仓同级，不再作为本地项目资产。
+来源采集、资讯组、文章、收藏、点评以及微信读书会话均由远程服务管理。
+AI 编排沿用桌面当前用户模型设置，结果写回远程，不创建本地资讯副本。
+原本地资讯数据不迁移、不删除，也不再进入新备份；旧备份的资讯字段不会恢复到远程。
+部署及服务器配置见 [远程资讯](../../mcp-server/information-service/README.md)。

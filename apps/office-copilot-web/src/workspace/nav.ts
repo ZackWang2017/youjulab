@@ -11,20 +11,21 @@ import {
 } from './document-folders';
 import { office } from '../office-client/client';
 import {
-  changeRemotePassword, DEFAULT_REMOTE_BASE, remoteBase, remoteLogin, remoteToken, setRemoteBase,
+  changeRemotePassword, DEFAULT_REMOTE_BASE, remoteBase, remoteJson, remoteLogin, remoteToken, setRemoteBase,
   type BackupProgress, type BackupRecord, type QuickShortcuts, type QuickShortcutState,
 } from '../remote/client';
 import type { Asset, Kind, Workspace } from './session';
-import { syncLocalPassword } from './session';
+import { syncLocalPassword, flushSave, hasUnsavedWork } from './session';
 import { acceleratorFromEvent, formatAccelerator } from './shortcut-keys';
 import { openCalcWindow } from './calc-window';
 import { bindScreenLockSettings, screenLockSettingsMarkup } from './screen-lock';
-import { libraryExpanded, saveLibraryExpanded } from './library-preference';
+import { openRailGroup, saveOpenRailGroup, rememberRailEntry, lastRailEntry, type RailGroup } from './library-preference';
 import type { InformationGroup } from '../information/api';
+import { hydrateProjectGroups, loadProjectGroups, saveProjectGroups, type ProjectGroupStore } from './project-groups';
 
-const LABELS: Record<Kind, string> = { sheet: '表格', document: '文档', pdf: 'PDF', strategy: '策略', mindmap: '导图', research: '研究图', diagram: '绘图', project_plan: '项目计划', calendar: '计划', information: '资讯' };
-const NEW_LABELS: Record<Kind, string> = { sheet: '新建表格', document: '新建文档', pdf: '新建 PDF', strategy: '新建策略', mindmap: '新建导图', research: '新建研究图', diagram: '新建绘图', project_plan: '新建项目计划', calendar: '新建计划', information: '新建资讯组' };
-const LIBRARY_KINDS: Kind[] = ['pdf', 'sheet', 'mindmap', 'document', 'project_plan', 'research', 'diagram', 'information'];
+const LABELS: Record<Kind, string> = { sheet: '表格', document: '文档', pdf: 'PDF', strategy: '策略', mindmap: '导图', research: '研究图', diagram: '绘图', project_plan: '项目计划', calendar: '计划' };
+const NEW_LABELS: Record<Kind, string> = { sheet: '新建表格', document: '新建文档', pdf: '新建 PDF', strategy: '新建策略', mindmap: '新建导图', research: '新建研究图', diagram: '新建绘图', project_plan: '新建项目计划', calendar: '新建计划' };
+const LIBRARY_KINDS: Kind[] = ['pdf', 'sheet', 'mindmap', 'document', 'project_plan', 'research', 'diagram'];
 let libraryOpenKind: Kind | null = null;
 
 function appendEncryptedLock(parent: HTMLElement, encrypted?: boolean) {
@@ -38,7 +39,6 @@ function appendEncryptedLock(parent: HTMLElement, encrypted?: boolean) {
 }
 
 function kindIcon(kind: Kind) {
-  if (kind === 'information') return 'newspaper';
   if (kind === 'sheet') return 'table-2';
   if (kind === 'document') return 'file-text';
   if (kind === 'pdf') return 'book-open';
@@ -68,7 +68,25 @@ export function renderAuth(root: HTMLElement) {
   </div>`;
 }
 
-export function renderChrome(root: HTMLElement) {
+export type AppShell = 'desktop' | 'analysis';
+
+export function renderChrome(root: HTMLElement, shell: AppShell = 'desktop') {
+  if (shell === 'analysis') {
+    root.classList.add('analysis-shell');
+    root.innerHTML = `
+  <header>
+    <nav class="workspace-nav" aria-label="分析与交易"></nav>
+    <nav class="account-nav" aria-label="账户"></nav>
+  </header>
+  <main><div class="workspace">
+    <section id="portfolio" class="surface portfolio-surface" aria-label="持仓管理" hidden></section>
+    <section id="paper" class="surface portfolio-surface" aria-label="模拟仓" hidden></section>
+    <section id="information" class="surface" aria-label="资讯" hidden></section>
+    <section id="valuation" class="surface" aria-label="公司分析" hidden></section>
+    <section id="placeholder" class="surface" aria-label="尚未开放的功能" hidden></section>
+  </div></main><footer><span class="footer-left"><span id="footer-surface">分析库</span></span><span class="footer-right"><span id="footer-user"></span></span></footer>`;
+    return;
+  }
   root.innerHTML = `
   <header>
     <nav class="workspace-nav" aria-label="工作区"></nav>
@@ -84,8 +102,6 @@ export function renderChrome(root: HTMLElement) {
     <section id="diagram" class="surface" aria-label="绘图" hidden></section>
     <section id="project-plan" class="surface" aria-label="项目计划" hidden></section>
     <section id="calendar" class="surface" aria-label="工作计划" hidden></section>
-    <section id="portfolio" class="surface" aria-label="持仓管理" hidden></section>
-    <section id="information" class="surface" aria-label="资讯" hidden></section>
   </div><div id="workspace-split" class="workspace-split" role="separator" aria-orientation="vertical" aria-expanded="true" aria-label="隐藏或调整协作助手" tabindex="0"></div><aside><div class="panel-title"><div class="panel-heading"><i data-lucide="sparkles"></i><h1>协作助手</h1></div><span id="model-name" class="model-name">模型：未配置</span></div>
     <div id="assistant-sessions-bar" class="assistant-sessions-bar" hidden>
       <label class="assistant-session-label"><select id="assistant-session-select"></select></label>
@@ -529,7 +545,7 @@ function bindShortcutSettings(overlay: HTMLElement) {
   void api.getShortcuts().then(state => showState(state, false)).catch(() => { section.hidden = true; });
 }
 
-export async function openSettingsDialog(email: string, onLogout: () => void, onLogin: () => void) {
+export async function openSettingsDialog(email: string, onLogout: () => void, onLogin: () => void, scope: AppShell | 'web' = 'desktop') {
   const overlay = document.createElement('div');
   overlay.className = 'dialog-overlay settings-overlay';
   overlay.innerHTML = `<div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -552,6 +568,8 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
     ${screenLockSettingsMarkup()}
     <section class="settings-section" data-settings-panel="local" role="tabpanel" aria-labelledby="settings-local-title">
       <div class="settings-section-title"><i data-lucide="monitor"></i><div><h3 id="settings-local-title">本机</h3><p>不修改则使用默认值。调试默认远程地址是 http://127.0.0.1:8000，部署到服务器后改成服务器地址。embedding 固定走该地址下的 /api/embeddings。</p></div></div>
+      <div class="settings-version-row"><span>当前版本</span><strong data-app-version></strong><button type="button" data-check-version><i data-lucide="refresh-cw"></i><span>检查更新</span></button><button type="button" data-restart-update hidden>重启以更新</button></div>
+      <p class="settings-note settings-version-status" data-version-status role="status" aria-live="polite"></p>
       <label class="settings-field"><span>远程服务地址</span><input data-remote-base spellcheck="false" placeholder="http://127.0.0.1:8000"></label>
       <label class="settings-field"><span>本地 PDF 目录</span><input data-pdf-dir spellcheck="false" placeholder="留空使用默认目录"></label>
       <div class="settings-inline-actions"><button type="button" data-save-local>保存</button><button type="button" data-reset-local>恢复默认</button></div>
@@ -580,7 +598,7 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
       <p class="settings-note" data-settings-note hidden></p>
     </section>
     <section class="settings-section" data-settings-panel="model" role="tabpanel" aria-labelledby="settings-model-title" hidden>
-      <div class="settings-section-title"><i data-lucide="brain-circuit"></i><div><h3 id="settings-model-title">大模型配置</h3><p>选择模型来源。平台模型暂未开放，自有模型当前支持 DeepSeek。</p></div></div>
+      <div class="settings-section-title"><i data-lucide="brain-circuit"></i><div><h3 id="settings-model-title">大模型配置</h3><p>按当前登录账号保存在远程服务。桌面和网页使用同一份，账号之间互不可见。</p></div></div>
       <div class="model-source-options" role="radiogroup" aria-label="模型来源">
         <label class="model-source is-disabled" data-platform-source><input type="radio" name="model-source" disabled><span><strong>平台模型</strong><small>由服务端环境变量管理</small></span></label>
         <label class="model-source is-selected" data-user-source><input type="radio" name="model-source" checked><span><strong>自有模型</strong><small>使用自己的 DeepSeek 凭据</small></span></label>
@@ -659,6 +677,14 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
   const backupOperationBar = overlay.querySelector<HTMLElement>('[data-backup-operation-bar]')!;
   const backupOperationTrack = overlay.querySelector<HTMLElement>('.backup-operation-track')!;
   const backupOperationMessage = overlay.querySelector<HTMLElement>('[data-backup-operation-message]')!;
+  const settingsScope = scope === 'analysis' || scope === 'web' ? 'web' : 'desktop';
+  if (settingsScope === 'desktop') {
+    overlay.querySelector('[data-settings-category="account"]')?.remove();
+  } else {
+    for (const name of ['local', 'agent', 'translation', 'data', 'screen-lock']) {
+      overlay.querySelector(`[data-settings-category="${name}"]`)?.remove();
+    }
+  }
   const categoryButtons = Array.from(overlay.querySelectorAll<HTMLButtonElement>('[data-settings-category]'));
   const categoryPanels = Array.from(overlay.querySelectorAll<HTMLElement>('[data-settings-panel]'));
   let accessToken = '';
@@ -716,10 +742,12 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
   const remoteInput = overlay.querySelector<HTMLInputElement>('[data-remote-base]')!;
   const pdfInput = overlay.querySelector<HTMLInputElement>('[data-pdf-dir]')!;
   remoteInput.value = remoteBase();
-  void office.json<{ pdf_dir: string; pdf_dir_default: string }>('/local/preferences').then(prefs => {
-    pdfInput.placeholder = prefs.pdf_dir_default || '留空使用默认目录';
-    if (prefs.pdf_dir && prefs.pdf_dir !== prefs.pdf_dir_default) pdfInput.value = prefs.pdf_dir;
-  }).catch(() => {});
+  if (settingsScope !== 'web') {
+    void office.json<{ pdf_dir: string; pdf_dir_default: string }>('/local/preferences').then(prefs => {
+      pdfInput.placeholder = prefs.pdf_dir_default || '留空使用默认目录';
+      if (prefs.pdf_dir && prefs.pdf_dir !== prefs.pdf_dir_default) pdfInput.value = prefs.pdf_dir;
+    }).catch(() => {});
+  }
   const saveLocal = async (reset: boolean) => {
     const remote = reset ? DEFAULT_REMOTE_BASE : remoteInput.value.trim();
     const pdfDir = reset ? '' : pdfInput.value.trim();
@@ -727,8 +755,10 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
     remoteInput.value = remoteBase();
     if (reset) pdfInput.value = '';
     try {
-      await office.json('/local/preferences', { method: 'PUT', body: JSON.stringify({ pdf_dir: pdfDir }) });
-      await window.youju?.setConfig?.({ remoteBaseUrl: remoteBase(), pdfDir });
+      if (settingsScope !== 'web') {
+        await office.json('/local/preferences', { method: 'PUT', body: JSON.stringify({ pdf_dir: pdfDir }) });
+        await window.youju?.setConfig?.({ remoteBaseUrl: remoteBase(), pdfDir });
+      }
       showNote(reset ? '已恢复默认。' : '本机配置已保存。');
     } catch (e) {
       showNote(e instanceof Error ? e.message : String(e));
@@ -738,6 +768,37 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
   overlay.querySelector('[data-reset-local]')!.addEventListener('click', () => { void saveLocal(true); });
   bindShortcutSettings(overlay);
   bindScreenLockSettings(overlay);
+  const versionLabel = overlay.querySelector<HTMLElement>('[data-app-version]')!;
+  const versionStatus = overlay.querySelector<HTMLElement>('[data-version-status]')!;
+  const checkVersion = overlay.querySelector<HTMLButtonElement>('[data-check-version]')!;
+  const restartUpdate = overlay.querySelector<HTMLButtonElement>('[data-restart-update]')!;
+  versionLabel.textContent = window.youju?.appVersion ? `v${window.youju.appVersion}` : 'Web 版';
+  checkVersion.hidden = !window.youju?.checkVersion;
+  checkVersion.onclick = async () => {
+    if (!window.youju?.checkVersion) return;
+    checkVersion.disabled = true; restartUpdate.hidden = true;
+    versionStatus.textContent = '正在检查更新…';
+    try {
+      const result = await window.youju.checkVersion();
+      versionLabel.textContent = `v${result.currentVersion}`;
+      if (result.error || result.offline) versionStatus.textContent = `检查未完成：${result.error || '版本服务暂时不可用，请稍后重试。'}`;
+      else if (result.available && result.latestVersion) {
+        versionStatus.textContent = `发现新版本 v${result.latestVersion}，重启后进入更新流程。`;
+        restartUpdate.hidden = !window.youju.restartForUpdate;
+      } else versionStatus.textContent = result.latestVersion ? '当前已是最新版本。' : '暂无适用于当前平台的新版本。';
+    } catch (error) { versionStatus.textContent = error instanceof Error ? error.message : String(error); }
+    finally { checkVersion.disabled = false; }
+  };
+  restartUpdate.onclick = async () => {
+    if (!window.youju?.restartForUpdate) return;
+    if (!await askConfirm('将保存当前修改并重启应用，随后检查和下载新版本。是否继续？', '重启以更新')) return;
+    restartUpdate.disabled = true;
+    try {
+      await flushSave();
+      if (hasUnsavedWork()) throw new Error('当前修改尚未保存，请先处理保存问题后再重启。');
+      await window.youju.restartForUpdate();
+    } catch (error) { versionStatus.textContent = error instanceof Error ? error.message : String(error); restartUpdate.disabled = false; }
+  };
   const refreshBackups = async () => {
     await renderBackupRecords(backupRecords, email);
   };
@@ -803,6 +864,7 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
   overlay.querySelector('[data-rotate]')!.addEventListener('click', async () => {
     if (!confirm('重新生成后，旧令牌立即失效。将重新下载写入新令牌的 skill。确定吗？')) return;
     try {
+      if (settingsScope === 'web') { showNote('外部 Agent 令牌在桌面端设置里管理。'); return; }
       const data = await office.json<{ access_token: string }>('/auth/access-token/rotate', { method: 'POST' });
       setToken(data.access_token);
       showNote('已生成新令牌。请重新下载并安装 Agent Skill，旧令牌已失效。');
@@ -821,6 +883,7 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
       if (!remoteToken()) { showNote('请先登录远程账号后再修改密码。'); return; }
       await changeRemotePassword(currentPassword, newPassword);
       form.reset();
+      if (settingsScope === 'web') { showNote('密码已更新。'); return; }
       try {
         await syncLocalPassword(newPassword);
         showNote('密码已更新，本机离线凭据已同步。');
@@ -836,13 +899,11 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
     if (!apiKey) { showNote('请填写 API Key；已保存的密钥不会再次显示。'); return; }
     saveModel.disabled = true;
     try {
-      await office.json<ModelConfig>('/auth/model-config', {
-        method: 'PUT',
-        body: JSON.stringify({ provider: providerInput.value, model: modelInput.value.trim(), base_url: baseUrlInput.value.trim(), api_key: apiKey }),
-      });
+      const payload = { provider: providerInput.value, model: modelInput.value.trim(), base_url: baseUrlInput.value.trim(), api_key: apiKey };
+      await remoteJson<ModelConfig>('/api/account/model-config', { method: 'PUT', body: JSON.stringify(payload) });
+      setModelConfig(await remoteJson<ModelConfig>('/api/account/model-config'));
       apiKeyInput.value = '';
-      setModelConfig(await office.json<ModelConfig>('/auth/model-config'));
-      showNote('自有模型配置已加密保存。');
+      showNote('已按当前登录账号加密保存到远程服务。');
     } catch (e) {
       showNote(e instanceof Error ? e.message : String(e));
       saveModel.disabled = false;
@@ -851,8 +912,8 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
   deleteModel.addEventListener('click', async () => {
     if (!confirm('移除后将无法使用这份自有模型配置。确定吗？')) return;
     try {
-      await office.json('/auth/model-config', { method: 'DELETE' });
-      setModelConfig(await office.json<ModelConfig>('/auth/model-config'));
+      await remoteJson('/api/account/model-config', { method: 'DELETE' });
+      setModelConfig(await remoteJson<ModelConfig>('/api/account/model-config'));
       showNote('已移除自有模型配置。');
     } catch (e) {
       showNote(e instanceof Error ? e.message : String(e));
@@ -864,6 +925,7 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
     if (domains.length > 4) { translationNote.textContent = '最多可选择四个专业场景。'; return; }
     saveTranslation.disabled = true;
     try {
+      if (settingsScope === 'web') { translationNote.textContent = '翻译设置在桌面端。'; return; }
       await office.json('/auth/translation-settings', {
         method: 'PUT',
         body: JSON.stringify({ domains, market: translationMarket.value, mode: translationMode.value, context: translationContext.value.trim() }),
@@ -886,6 +948,7 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
     else onLogin();
   });
   document.body.append(overlay);
+  if (settingsScope === 'web') selectCategory('account');
   createIcons({ icons });
   const readBackupStatus = window.youju?.backupStatus;
   if (readBackupStatus) {
@@ -895,13 +958,18 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
       return renderBackupRecords(backupRecords, email);
     }).catch(e => { backupRecords.textContent = e instanceof Error ? e.message : String(e); });
   }
+  if (!remoteToken()) {
+    modelNote.textContent = '请先登录账号。大模型配置按登录账号分开保存在远程服务。';
+  } else {
+    void remoteJson<ModelConfig>('/api/account/model-config').then(setModelConfig).catch(e => {
+      modelNote.textContent = e instanceof Error ? e.message : String(e);
+    });
+  }
+  if (settingsScope !== 'web') {
   void office.json<{ access_token: string }>('/auth/access-token').then(data => {
     setToken(data.access_token);
   }).catch(e => {
     showNote(e instanceof Error ? e.message : String(e));
-  });
-  void office.json<ModelConfig>('/auth/model-config').then(setModelConfig).catch(e => {
-    modelNote.textContent = e instanceof Error ? e.message : String(e);
   });
   void office.json<{ domains: string[]; market: string; mode: string; context: string }>('/auth/translation-settings').then(config => {
     const selected = new Set(config.domains || []);
@@ -930,6 +998,7 @@ export async function openSettingsDialog(email: string, onLogout: () => void, on
   }).catch(e => {
     showNote(e instanceof Error ? e.message : String(e));
   });
+  }
 }
 
 export interface NavHandlers {
@@ -951,6 +1020,7 @@ export interface NavHandlers {
   onOpenNotebook: () => void;
   onOpenTodos: () => void;
   onOpenPortfolio: () => void;
+  onOpenPaper: () => void;
   /** 从资料库入口返回项目工作区。 */
   onClosePortfolio: () => void;
   onSelectPortfolio: (id: number) => void;
@@ -965,14 +1035,23 @@ export interface NavHandlers {
   onRenameInformation: (id: number) => void;
   onDeleteInformation: (id: number) => void;
   onInformationView: (view: InformationNavView) => void;
+  onOpenValuation: () => void;
+  onValuationView: (view: ValuationNavView) => void;
+  /** 打开只有入口、尚未实现的二级菜单。 */
+  onOpenPlaceholder: (entry: PlaceholderEntry) => void;
 }
 
-export type PortfolioNavView = 'holdings' | 'stats';
+export type PortfolioNavView = 'holdings' | 'stats' | 'backtest';
 export interface PortfolioNavState {
   active: boolean;
   items: Array<{ id: number; name: string }>;
   currentId: number | null;
   view: PortfolioNavView;
+  /** 持仓为 true。模拟仓不提供「全部持仓统计」。 */
+  aggregate: boolean;
+  noun: string;
+  /** 模拟仓在净值统计之后提供回测。 */
+  backtest?: boolean;
 }
 
 export type InformationNavView = 'today' | 'review';
@@ -982,6 +1061,43 @@ export interface InformationNavState {
   currentId: number | null;
   view: InformationNavView;
 }
+
+export type ValuationNavView = 'analyses' | 'operations' | 'favorites';
+/** 位置预留、尚未实现的二级菜单：配置管理、行业、股票池、交易计划。 */
+export type PlaceholderEntry = 'allocation' | 'industry' | 'pool' | 'plan';
+/** 分析库、交易两个一级菜单下，除资讯和持仓以外的入口状态。 */
+export interface ModuleNavState {
+  active: 'valuation' | PlaceholderEntry | null;
+  valuationView: ValuationNavView;
+}
+
+type RailEntry = 'valuation' | 'information' | 'portfolio' | 'paper' | PlaceholderEntry;
+/** label 里的 | 表示换行：侧栏只放得下三个字。 */
+const RAIL_GROUPS: Array<{ id: Exclude<RailGroup, 'library'>; label: string; icon: string; entries: Array<{ id: RailEntry; label: string; title: string; icon: string }> }> = [
+  { id: 'analysis', label: '分析库', icon: 'chart-no-axes-combined', entries: [
+    { id: 'allocation', label: '配置|管理', title: '配置管理', icon: 'chart-pie' },
+    { id: 'industry', label: '行业', title: '行业', icon: 'factory' },
+    { id: 'valuation', label: '公司', title: '公司分析', icon: 'building-2' },
+    { id: 'information', label: '资讯', title: '资讯', icon: 'newspaper' },
+  ] },
+  { id: 'trade', label: '交易', icon: 'arrow-left-right', entries: [
+    { id: 'pool', label: '股票池', title: '股票池', icon: 'list-checks' },
+    { id: 'paper', label: '模拟仓', title: '模拟仓', icon: 'flask-conical' },
+    { id: 'plan', label: '交易|计划', title: '交易计划', icon: 'clipboard-list' },
+    { id: 'portfolio', label: '持仓', title: '持仓管理', icon: 'briefcase-business' },
+  ] },
+];
+
+let lastRailCurrent = '';
+/** 上一次绘制时当前页面所在的一级菜单；换了菜单就把新的那个展开。 */
+let lastActiveGroup: RailGroup | null = null;
+
+export const PLACEHOLDER_LABELS: Record<PlaceholderEntry, { group: string; name: string; icon: string }> = {
+  allocation: { group: '分析库', name: '配置管理', icon: 'chart-pie' },
+  industry: { group: '分析库', name: '行业', icon: 'factory' },
+  pool: { group: '交易', name: '股票池', icon: 'list-checks' },
+  plan: { group: '交易', name: '交易计划', icon: 'clipboard-list' },
+};
 
 /** 「全部持仓统计」虚拟组合：不需要用户创建，列在所有组合之后、新建按钮之前。 */
 export const ALL_PORTFOLIOS_ID = 0;
@@ -1044,6 +1160,152 @@ function reopenPdfMenu(workspace: Workspace, surface: Kind, handlers: NavHandler
     search.focus();
     search.setSelectionRange(search.value.length, search.value.length);
   }
+}
+
+function fillProjectMenu(menu: HTMLElement, workspace: Workspace, handlers: NavHandlers) {
+  const userId = workspace.user.id;
+  let query = '';
+  let moving = '';
+  let busy = false;
+  let error = '';
+  const projects = workspace.projects;
+  const projectIds = projects.map(project => project.id);
+  const byId = new Map(projects.map(project => [project.id, project]));
+  menu.classList.add('project-group-menu');
+  menu.addEventListener('click', event => event.stopPropagation());
+
+  const act = async (change: (next: ProjectGroupStore) => void) => {
+    const stored = loadProjectGroups(userId);
+    if (!stored || busy) return;
+    const next = JSON.parse(JSON.stringify(stored)) as ProjectGroupStore;
+    next.placements = Object.fromEntries(Object.entries(next.placements).filter(([id]) => byId.has(id)));
+    change(next);
+    busy = true;
+    error = '';
+    render();
+    try { await saveProjectGroups(userId, next); moving = ''; }
+    catch (cause) { error = `分组保存失败：${cause instanceof Error ? cause.message : String(cause)}`; }
+    finally { busy = false; if (menu.isConnected) render(); }
+  };
+
+  const render = () => {
+    const focused = menu.querySelector('input') === document.activeElement;
+    const cursor = menu.querySelector('input')?.selectionStart;
+    menu.replaceChildren();
+    const store = loadProjectGroups(userId);
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'pdf-tree-search';
+    search.placeholder = '查找项目或分组';
+    search.setAttribute('aria-label', search.placeholder);
+    search.value = query;
+    search.oninput = () => { query = search.value; render(); };
+    menu.append(search);
+    if (error) {
+      const message = document.createElement('div');
+      message.className = 'project-group-error';
+      message.setAttribute('role', 'alert');
+      message.textContent = error;
+      menu.append(message);
+    }
+    if (!store) {
+      const retry = document.createElement('button');
+      retry.textContent = error ? '重试加载分组' : '正在加载分组…';
+      retry.disabled = !error;
+      retry.onclick = () => { error = ''; render(); void hydrate(); };
+      menu.append(retry);
+    } else {
+      const q = query.trim().toLowerCase();
+      const appendProject = (id: string, depth: number, force = false) => {
+        const project = byId.get(id);
+        if (!project || (!force && q && !project.name.toLowerCase().includes(q))) return;
+        const row = document.createElement('div');
+        row.className = 'menu-row pdf-tree-row';
+        row.style.paddingLeft = `${depth * 14}px`;
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.dataset.projectId = id;
+        open.className = id === workspace.project.id ? 'active' : '';
+        open.textContent = project.name;
+        open.title = project.name;
+        open.onclick = () => { closeMenus(); handlers.onSelectProject(id); };
+        const move = iconButton('folder-input', `移动 ${project.name} 到分组`, () => { moving = moving === id ? '' : id; render(); });
+        const edit = iconButton('pencil', `重命名 ${project.name}`, () => { closeMenus(); handlers.onRenameProject(id); });
+        const copy = titleCopyButton(project.name, '复制项目定位标题');
+        row.append(open, move, edit, copy);
+        menu.append(row);
+        if (moving !== id) return;
+        const picker = document.createElement('div');
+        picker.className = 'pdf-tree-move';
+        for (const choice of [{ id: '', path: '未分组' }, ...folderPaths(store.folders)]) {
+          const button = document.createElement('button');
+          button.textContent = choice.path;
+          button.onclick = () => { void act(next => placePdf(next, id, choice.id || null)); };
+          picker.append(button);
+        }
+        menu.append(picker);
+      };
+      const appendGroup = (group: PdfFolder, depth: number, ancestorMatch = false) => {
+        if (q && !ancestorMatch && !folderMatches(group, q, id => byId.get(id)?.name || '', store)) return;
+        const named = ancestorMatch || !q || group.name.toLowerCase().includes(q);
+        const expanded = Boolean(q) || !store.collapsed[group.id];
+        const row = document.createElement('div');
+        row.className = 'menu-row pdf-tree-row pdf-tree-folder';
+        row.style.paddingLeft = `${depth * 14}px`;
+        const toggle = document.createElement('button');
+        toggle.className = 'pdf-tree-folder-name';
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.innerHTML = `<i data-lucide="${expanded ? 'chevron-down' : 'chevron-right'}"></i><i data-lucide="folder"></i><span></span>`;
+        toggle.querySelector('span')!.textContent = group.name;
+        toggle.onclick = () => { if (!q) void act(next => { next.collapsed[group.id] = !next.collapsed[group.id]; }); };
+        const add = iconButton('folder-plus', `在 ${group.name} 下新建分组`, async () => {
+          const name = await askText('新建子分组', '分组名称');
+          if (name?.trim()) await act(next => { addPdfFolder(next, group.id, name.trim()); });
+        });
+        const edit = iconButton('pencil', `重命名分组 ${group.name}`, async () => {
+          const name = await askText('重命名分组', '分组名称', group.name);
+          if (name?.trim()) await act(next => renamePdfFolder(next, group.id, name.trim()));
+        });
+        const remove = iconButton('trash-2', `删除分组 ${group.name}`, async () => {
+          if (await askConfirm(`删除分组「${group.name}」？项目不会删除，其项目和子分组将移到上一级。`, '删除分组')) {
+            await act(next => deletePdfFolder(next, group.id));
+          }
+        });
+        row.append(toggle, add, edit, remove);
+        menu.append(row);
+        if (!expanded) return;
+        group.children.forEach(child => appendGroup(child, depth + 1, named));
+        pdfsInFolder(store, group.id, projectIds).forEach(id => appendProject(id, depth + 1, named));
+      };
+      store.folders.forEach(group => appendGroup(group, 0));
+      pdfsInFolder(store, null, projectIds).forEach(id => appendProject(id, 0));
+      const addGroup = document.createElement('button');
+      addGroup.className = 'menu-new';
+      addGroup.textContent = '新建分组';
+      addGroup.onclick = async () => {
+        const name = await askText('新建分组', '分组名称');
+        if (name?.trim()) await act(next => { addPdfFolder(next, null, name.trim()); });
+      };
+      menu.append(addGroup);
+    }
+    const addProject = document.createElement('button');
+    addProject.id = 'new-project';
+    addProject.className = 'menu-new';
+    addProject.textContent = '新建项目';
+    addProject.onclick = () => { closeMenus(); handlers.onNewProject(); };
+    menu.append(addProject);
+    menu.setAttribute('aria-busy', String(busy));
+    if (busy) menu.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = true; });
+    createIcons({ icons });
+    if (focused) { search.focus(); search.setSelectionRange(cursor ?? query.length, cursor ?? query.length); }
+  };
+  const hydrate = async () => {
+    try { await hydrateProjectGroups(userId); }
+    catch (cause) { error = `分组读取失败：${cause instanceof Error ? cause.message : String(cause)}`; }
+    if (menu.isConnected) render();
+  };
+  render();
+  void hydrate();
 }
 
 function fillPdfMenu(
@@ -1496,7 +1758,7 @@ function titleCopyButton(text: string, label: string) {
   return button;
 }
 
-export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHandlers, portfolio?: PortfolioNavState, information?: InformationNavState) {
+export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHandlers, portfolio?: PortfolioNavState, information?: InformationNavState, modules?: ModuleNavState, shell: AppShell = 'desktop') {
   hidePdfNameBubble();
   const left = document.querySelector<HTMLElement>('.workspace-nav')!;
   const right = document.querySelector('.account-nav')!;
@@ -1505,44 +1767,99 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
   if (!rail) {
     rail = document.createElement('nav');
     rail.className = 'asset-rail';
-    rail.setAttribute('aria-label', '资料库与设置');
+    rail.setAttribute('aria-label', shell === 'analysis' ? '分析库、交易与设置' : '资料库与设置');
     main.prepend(rail);
   }
-  const portfolioActive = Boolean(portfolio?.active);
+  const bookActive = Boolean(portfolio?.active);
+  const paperActive = bookActive && portfolio?.aggregate === false;
+  const portfolioActive = bookActive && !paperActive;
   const informationActive = Boolean(information?.active);
-  let libraryGroupExpanded = libraryExpanded(workspace.user.id);
-  const libraryActive = informationActive || (!portfolioActive && LIBRARY_KINDS.includes(surface));
+  const moduleActive = modules?.active ?? null;
+  const activeEntry: RailEntry | null = paperActive ? 'paper' : portfolioActive ? 'portfolio' : informationActive ? 'information' : moduleActive;
+  const libraryActive = !activeEntry && LIBRARY_KINDS.includes(surface);
+  // 一级菜单同一时间只展开一个；没有保存过时展开当前页面所在的那个。
+  const railGroupsSource = shell === 'desktop' ? [] : RAIL_GROUPS;
+  const activeGroup: RailGroup = railGroupsSource.find(group => group.entries.some(entry => entry.id === activeEntry))?.id ?? (shell === 'analysis' ? 'analysis' : 'library');
+  let openGroup = openRailGroup(workspace.user.id, activeGroup);
+  // 不经侧栏也能换页面（比如关闭持仓回到项目），展开的菜单跟着当前页面走。
+  if (lastActiveGroup && lastActiveGroup !== activeGroup && openGroup !== activeGroup) {
+    openGroup = activeGroup;
+    saveOpenRailGroup(workspace.user.id, activeGroup);
+  }
+  lastActiveGroup = activeGroup;
+  const groupCurrent: Record<RailGroup, boolean> = {
+    library: libraryActive,
+    analysis: Boolean(activeEntry) && activeGroup === 'analysis',
+    trade: Boolean(activeEntry) && activeGroup === 'trade',
+  };
+  const groupClass = (group: RailGroup) => `asset-rail-group${group === 'library' ? ' asset-rail-library' : ''}${openGroup === group ? ' is-open' : ''}`;
+  const libraryGroupExpanded = openGroup === 'library';
   // Recent items clip within their own strip; the navigation itself must let menus extend below the header.
   left.style.overflow = 'visible';
-  left.innerHTML = portfolioActive
+  const bookNoun = portfolio?.noun || '投资组合';
+  left.innerHTML = bookActive
     ? `<div class="split-tab project-tab portfolio-tab">
-    <button id="portfolio-current" type="button" title="当前投资组合" aria-haspopup="menu" aria-expanded="false"><i data-lucide="briefcase-business"></i><span></span><i data-lucide="chevron-down"></i></button>
+    <button id="portfolio-current" type="button" title="当前${bookNoun}" aria-haspopup="menu" aria-expanded="false"><i data-lucide="${portfolio?.aggregate === false ? 'flask-conical' : 'briefcase-business'}"></i><span></span><i data-lucide="chevron-down"></i></button>
     <div class="menu" role="menu" hidden></div>
   </div><span class="nav-divider" aria-hidden="true"></span><div class="portfolio-views" role="tablist" aria-label="组合功能"></div>`
+    : informationActive
+    ? `<div class="split-tab project-tab portfolio-tab information-tab"><button id="information-current" type="button" aria-haspopup="menu" aria-expanded="false"><i data-lucide="newspaper"></i><span></span><i data-lucide="chevron-down"></i></button><div class="menu" role="menu" hidden></div></div><span class="nav-divider" aria-hidden="true"></span><div class="portfolio-views information-views" role="tablist" aria-label="资讯功能"></div>`
+    : moduleActive
+    ? `<div class="module-current"><i data-lucide="${moduleActive === 'valuation' ? 'building-2' : PLACEHOLDER_LABELS[moduleActive].icon}"></i><span>${moduleActive === 'valuation' ? '分析库 · 公司' : `${PLACEHOLDER_LABELS[moduleActive].group} · ${PLACEHOLDER_LABELS[moduleActive].name}`}</span></div>${moduleActive === 'valuation' ? '<span class="nav-divider" aria-hidden="true"></span><div class="portfolio-views valuation-views" role="tablist" aria-label="公司分析功能"></div>' : ''}`
     : `<div class="split-tab project-tab">
     <button id="project-current" type="button" title="当前项目" aria-haspopup="menu" aria-expanded="false"><span></span><i data-lucide="chevron-down"></i></button>
     <div class="menu" role="menu" hidden></div>
   </div><span class="nav-divider" aria-hidden="true"></span><div class="recent-assets" aria-label="最近打开"></div>`;
 
   const brand = `<div class="asset-rail-brand" role="img" aria-label="youjulab"><img src="/brand/youju-logo.png" alt="youjulab"></div>`;
-  rail.innerHTML = `${brand}<div class="asset-rail-library">
-    <button type="button" id="library-group-toggle" class="asset-rail-item library-group-toggle${libraryActive && !libraryGroupExpanded ? ' is-current' : ''}" title="${libraryGroupExpanded ? '折叠' : '展开'}资料库" aria-label="资料库" aria-controls="library-group-items" aria-expanded="${libraryGroupExpanded}"><i data-lucide="library-big"></i><span>资料库</span><i class="library-group-caret" data-lucide="chevron-right" aria-hidden="true"></i></button>
-    <div class="asset-rail-items" id="library-group-items" role="group" aria-label="资料库资产类型"${libraryGroupExpanded ? '' : ' hidden'}>${LIBRARY_KINDS.map(kind => { const label = kind === 'project_plan' ? '计划' : LABELS[kind]; return `<button type="button" class="asset-rail-item" data-rail-kind="${kind}" title="${LABELS[kind]}" aria-label="${LABELS[kind]}" aria-haspopup="menu" aria-expanded="false"${libraryActive && surface === kind ? ' aria-current="page"' : ''}><i data-lucide="${kindIcon(kind)}"></i><span>${label}</span></button>`; }).join('')}</div></div>
-    <div class="split-tab library-tab"><div class="menu library-menu" role="menu" hidden></div></div>
-    <div class="asset-rail-tools">
-      <button id="portfolio-btn" type="button" class="asset-rail-item" title="持仓管理" aria-label="持仓管理" aria-pressed="${portfolioActive}"><i data-lucide="briefcase-business"></i><span>持仓</span></button>
-    </div>
+  const groupHtml = railGroupsSource.map(group => {
+    const expanded = openGroup === group.id;
+    const current = groupCurrent[group.id];
+    return `<div class="${groupClass(group.id)}">
+    <button type="button" class="asset-rail-item library-group-toggle${current && !expanded ? ' is-current' : ''}" data-group-toggle="${group.id}" title="${expanded ? '折叠' : '展开'}${group.label}" aria-label="${group.label}" aria-controls="${group.id}-group-items" aria-expanded="${expanded}"><i data-lucide="${group.icon}"></i><span>${group.label}</span><i class="library-group-caret" data-lucide="chevron-right" aria-hidden="true"></i></button>
+    <div class="asset-rail-items" id="${group.id}-group-items" role="group" aria-label="${group.label}"${expanded ? '' : ' hidden'}>${group.entries.map(entry => {
+      const active = entry.id === activeEntry;
+      // 持仓、资讯沿用原来的 id 和 aria-pressed。
+      const legacy = entry.id === 'portfolio' || entry.id === 'information' ? ` aria-pressed="${active}"` : '';
+      return `<button id="${entry.id}-btn" type="button" class="asset-rail-item${entry.label.includes('|') ? ' is-two-line' : ''}" data-rail-entry="${entry.id}" title="${entry.title}" aria-label="${entry.title}"${legacy}${active ? ' aria-current="page"' : ''}><i data-lucide="${entry.icon}"></i><span>${entry.label.replace('|', '<br>')}</span></button>`;
+    }).join('')}</div></div>`;
+  }).join('');
+  // 重绘会重建侧栏，记住滚动位置，免得点一下就跳回顶部。
+  const railScroll = rail.querySelector<HTMLElement>('.asset-rail-groups')?.scrollTop ?? 0;
+  const libraryRail = shell === 'analysis' ? '' : `<div class="${groupClass('library')}">
+    <button type="button" id="library-group-toggle" data-group-toggle="library" class="asset-rail-item library-group-toggle${libraryActive && !libraryGroupExpanded ? ' is-current' : ''}" title="${libraryGroupExpanded ? '折叠' : '展开'}资料库" aria-label="资料库" aria-controls="library-group-items" aria-expanded="${libraryGroupExpanded}"><i data-lucide="library-big"></i><span>资料库</span><i class="library-group-caret" data-lucide="chevron-right" aria-hidden="true"></i></button>
+    <div class="asset-rail-items" id="library-group-items" role="group" aria-label="资料库资产类型"${libraryGroupExpanded ? '' : ' hidden'}>${LIBRARY_KINDS.map(kind => { const label = kind === 'project_plan' ? '计划' : LABELS[kind]; return `<button type="button" class="asset-rail-item" data-rail-kind="${kind}" title="${LABELS[kind]}" aria-label="${LABELS[kind]}" aria-haspopup="menu" aria-expanded="false"${libraryActive && surface === kind ? ' aria-current="page"' : ''}><i data-lucide="${kindIcon(kind)}"></i><span>${label}</span></button>`; }).join('')}</div></div>`;
+  const libraryTab = shell === 'analysis' ? '' : `<div class="split-tab library-tab"><div class="menu library-menu" role="menu" hidden></div></div>`;
+  rail.innerHTML = `${brand}<div class="asset-rail-groups">${libraryRail}${groupHtml}</div>
+    ${libraryTab}
     <div class="asset-rail-bottom"><button id="settings-btn" type="button" aria-haspopup="dialog" aria-label="设置"><i data-lucide="settings"></i><span>设置</span></button></div>`;
+  const railGroups = rail.querySelector<HTMLElement>('.asset-rail-groups')!;
 
-  rail.querySelector<HTMLButtonElement>('#portfolio-btn')!.onclick = event => {
-    event.stopPropagation();
-    closeMenus();
-    handlers.onOpenPortfolio();
+  const openEntry = (entry: RailEntry) => {
+    if (entry === 'portfolio') handlers.onOpenPortfolio();
+    else if (entry === 'paper') handlers.onOpenPaper();
+    else if (entry === 'information') handlers.onOpenInformation();
+    else if (entry === 'valuation') handlers.onOpenValuation();
+    else handlers.onOpenPlaceholder(entry);
   };
-  const library = rail.querySelector<HTMLElement>('.library-tab')!;
-  const libraryMenu = rail.querySelector<HTMLElement>('.library-menu')!;
+  for (const group of RAIL_GROUPS) {
+    if (activeEntry && group.entries.some(entry => entry.id === activeEntry)) {
+      rememberRailEntry(workspace.user.id, group.id, activeEntry);
+    }
+  }
+  rail.querySelectorAll<HTMLButtonElement>('[data-rail-entry]').forEach(button => {
+    button.onclick = event => {
+      event.stopPropagation();
+      closeMenus();
+      const entry = button.dataset.railEntry as RailEntry;
+      openEntry(entry);
+    };
+  });
+  const library = rail.querySelector<HTMLElement>('.library-tab');
+  const libraryMenu = rail.querySelector<HTMLElement>('.library-menu');
   const railButton = (kind: Kind) => rail!.querySelector<HTMLButtonElement>(`[data-rail-kind="${kind}"]`)!;
   const showLibraryRoot = () => {
+    if (!library || !libraryMenu) return;
     libraryOpenKind = null;
     delete library.dataset.kind;
     libraryMenu.replaceChildren();
@@ -1550,6 +1867,7 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
     rail!.querySelectorAll<HTMLButtonElement>('[data-rail-kind]').forEach(button => button.setAttribute('aria-expanded', 'false'));
   };
   const showLibraryKind = (kind: Kind) => {
+    if (!library || !libraryMenu) return;
     libraryOpenKind = kind;
     library.dataset.kind = kind;
     rail!.querySelectorAll<HTMLButtonElement>('[data-rail-kind]').forEach(button => button.setAttribute('aria-expanded', String(button.dataset.railKind === kind)));
@@ -1583,12 +1901,12 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
         edit.type = 'button';
         edit.className = 'menu-edit';
         edit.dataset.renameAsset = asset.id;
-        const scoped = kind === 'sheet' || kind === 'diagram' || kind === 'project_plan' || kind === 'research' || kind === 'strategy' || kind === 'information';
+        const scoped = kind === 'sheet' || kind === 'diagram' || kind === 'project_plan' || kind === 'research' || kind === 'strategy';
         const editLabel = scoped ? '编辑' : '重命名';
         edit.title = editLabel;
         edit.setAttribute('aria-label', `${editLabel} ${asset.name}`);
         edit.innerHTML = '<i data-lucide="pencil"></i>';
-        const copy = (kind === 'sheet' || kind === 'diagram' || kind === 'mindmap' || kind === 'project_plan' || kind === 'strategy' || kind === 'information')
+        const copy = (kind === 'sheet' || kind === 'diagram' || kind === 'mindmap' || kind === 'project_plan' || kind === 'strategy')
           ? titleCopyButton(`${workspace.project.name}-${asset.name}`, `复制 ${LABELS[kind]}定位标题`)
           : null;
         if (scoped) {
@@ -1598,7 +1916,7 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
           button.append(scope);
           row.append(button, edit);
           if (copy) row.append(copy);
-          if (kind === 'strategy' || kind === 'diagram' || kind === 'information') {
+          if (kind === 'strategy' || kind === 'diagram') {
             const remove = document.createElement('button');
             remove.type = 'button';
             remove.className = 'menu-edit menu-delete';
@@ -1606,10 +1924,6 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
             remove.title = '删除';
             remove.setAttribute('aria-label', `删除 ${asset.name}`);
             remove.innerHTML = '<i data-lucide="trash-2"></i>';
-            if (kind === 'information' && asset.information_kind === 'favorites') {
-              remove.disabled = true;
-              remove.title = '资讯收藏栏由项目自动维护';
-            }
             row.append(remove);
           }
         } else {
@@ -1629,38 +1943,59 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
     createIcons({ icons });
   };
   if (libraryGroupExpanded && libraryOpenKind) showLibraryKind(libraryOpenKind); else showLibraryRoot();
-  const groupToggle = rail.querySelector<HTMLButtonElement>('#library-group-toggle')!;
-  const groupItems = rail.querySelector<HTMLElement>('#library-group-items')!;
-  const setGroupExpanded = (expanded: boolean) => {
-    if (libraryGroupExpanded === expanded) return;
-    showLibraryRoot();
-    hidePdfNameBubble();
-    libraryGroupExpanded = expanded;
-    groupItems.hidden = !expanded;
-    groupToggle.setAttribute('aria-expanded', String(expanded));
-    groupToggle.title = `${expanded ? '折叠' : '展开'}资料库`;
-    groupToggle.classList.toggle('is-current', libraryActive && !expanded);
-    saveLibraryExpanded(workspace.user.id, expanded);
-  };
-  groupToggle.onclick = event => {
-    event.stopPropagation();
-    if (portfolioActive || informationActive) {
-      closeMenus();
-      setGroupExpanded(true);
-      if (informationActive) handlers.onCloseInformation();
-      else handlers.onClosePortfolio();
-      return;
+  // 资产菜单按按钮位置固定定位，侧栏一滚动就对不上了，直接收起。
+  railGroups.onscroll = () => { if (libraryMenu && !libraryMenu.hidden) showLibraryRoot(); };
+  /** 展开一个一级菜单并折叠其它的；传 null 全部折叠。 */
+  const setOpenGroup = (next: RailGroup | null) => {
+    if (openGroup === next) return;
+    if (openGroup === 'library') {
+      showLibraryRoot();
+      hidePdfNameBubble();
     }
-    setGroupExpanded(!libraryGroupExpanded);
+    openGroup = next;
+    rail!.querySelectorAll<HTMLButtonElement>('[data-group-toggle]').forEach(toggle => {
+      const group = toggle.dataset.groupToggle as RailGroup;
+      const expanded = group === next;
+      const groupItems = rail!.querySelector<HTMLElement>(`#${group}-group-items`);
+      if (groupItems) groupItems.hidden = !expanded;
+      toggle.closest('.asset-rail-group')?.classList.toggle('is-open', expanded);
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.title = `${expanded ? '折叠' : '展开'}${toggle.getAttribute('aria-label')}`;
+      toggle.classList.toggle('is-current', groupCurrent[group] && !expanded);
+    });
+    saveOpenRailGroup(workspace.user.id, next);
   };
-  groupToggle.onkeydown = event => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    setGroupExpanded(event.key === 'ArrowRight');
-  };
-  libraryMenu.addEventListener('click', event => {
+  rail.querySelectorAll<HTMLButtonElement>('[data-group-toggle]').forEach(toggle => {
+    const group = toggle.dataset.groupToggle as RailGroup;
+    toggle.onclick = event => {
+      event.stopPropagation();
+      closeMenus();
+      // 在分析库、交易的页面里点资料库：展开资料库并回到项目视图。
+      if (group === 'library' && activeEntry) {
+        setOpenGroup('library');
+        if (informationActive) handlers.onCloseInformation();
+        else handlers.onClosePortfolio();
+        return;
+      }
+      if (group !== 'library') {
+        const entries = RAIL_GROUPS.find(item => item.id === group)!.entries.map(entry => entry.id);
+        const target = lastRailEntry(workspace.user.id, group, entries, group === 'analysis' ? 'valuation' : 'portfolio');
+        if (activeEntry !== target) {
+          setOpenGroup(group);
+          openEntry(target);
+          return;
+        }
+      }
+      setOpenGroup(openGroup === group ? null : group);
+    };
+    toggle.onkeydown = event => {
+      if (event.key === 'ArrowRight') { event.preventDefault(); setOpenGroup(group); }
+      else if (event.key === 'ArrowLeft') { event.preventDefault(); if (openGroup === group) setOpenGroup(null); }
+    };
+  });
+  libraryMenu?.addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-asset-id], [data-new], [data-rename-asset], [data-delete-asset]');
-    if (!button) return;
+    if (!button || !library) return;
     event.stopPropagation();
     const kind = library.dataset.kind as Kind | undefined;
     if (!kind) return;
@@ -1688,6 +2023,7 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
     button.onclick = event => {
       event.stopPropagation();
       const kind = button.dataset.railKind as Kind;
+      if (!libraryMenu) return;
       if (libraryOpenKind === kind && !libraryMenu.hidden) {
         showLibraryRoot();
         return;
@@ -1765,55 +2101,41 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
     window.setTimeout(() => { suppressRecentClick = false; }, 160);
   });
   }
-  right.innerHTML = '<span class="nav-divider" aria-hidden="true"></span><div class="tool-group"><button type="button" id="open-calc" title="计算器" aria-label="计算器"><i data-lucide="calculator"></i></button><button type="button" id="open-calendar" title="日历" aria-label="日历" aria-selected="' + (surface === 'calendar') + '"><i data-lucide="calendar-days"></i></button><button type="button" id="open-todos" title="待办事项" aria-label="待办事项"><i data-lucide="list-todo"></i></button><button type="button" id="open-notebook" title="笔记本" aria-label="笔记本"><i data-lucide="notebook-pen"></i></button></div>';
-  right.querySelector<HTMLButtonElement>('#open-todos')!.onclick = event => {
+  right.innerHTML = shell === 'analysis' ? '' : '<span class="nav-divider" aria-hidden="true"></span><div class="tool-group"><button type="button" id="open-calc" title="计算器" aria-label="计算器"><i data-lucide="calculator"></i></button><button type="button" id="open-calendar" title="日历" aria-label="日历" aria-selected="' + (surface === 'calendar') + '"><i data-lucide="calendar-days"></i></button><button type="button" id="open-todos" title="待办事项" aria-label="待办事项"><i data-lucide="list-todo"></i></button><button type="button" id="open-notebook" title="笔记本" aria-label="笔记本"><i data-lucide="notebook-pen"></i></button></div>';
+  right.querySelector<HTMLButtonElement>('#open-todos')?.addEventListener('click', event => {
     event.stopPropagation();
     closeMenus();
     handlers.onOpenTodos();
-  };
-  right.querySelector<HTMLButtonElement>('#open-notebook')!.onclick = event => {
+  });
+  right.querySelector<HTMLButtonElement>('#open-notebook')?.addEventListener('click', event => {
     event.stopPropagation();
     closeMenus();
     handlers.onOpenNotebook();
-  };
-  right.querySelector<HTMLButtonElement>('#open-calendar')!.onclick = event => {
+  });
+  right.querySelector<HTMLButtonElement>('#open-calendar')?.addEventListener('click', event => {
     event.stopPropagation();
     closeMenus();
     handlers.onSurface('calendar');
-  };
-  if (portfolioActive && portfolio) {
+  });
+  if (bookActive && portfolio) {
     renderPortfolioNav(left, portfolio, handlers);
-
+  } else if (informationActive && information) {
+    renderInformationNav(left, information, handlers);
+  } else if (moduleActive && modules) {
+    if (moduleActive === 'valuation') renderValuationNav(left, modules, handlers);
   } else {
   left.querySelector<HTMLElement>('#project-current span')!.textContent = workspace.project.name;
   const projectMenu = left.querySelector<HTMLElement>('.project-tab .menu')!;
-  workspace.projects.forEach(project => {
-    const row = document.createElement('div');
-    row.className = 'menu-row';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.projectId = project.id;
-    button.className = project.id === workspace.project.id ? 'active' : '';
-    button.textContent = project.name;
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'menu-edit';
-    edit.dataset.renameProject = project.id;
-    edit.title = '重命名';
-    edit.setAttribute('aria-label', `重命名 ${project.name}`);
-    edit.innerHTML = '<i data-lucide="pencil"></i>';
-    const copy = titleCopyButton(project.name, '复制项目定位标题');
-    row.append(button, edit, copy);
-    projectMenu.append(row);
-  });
-  const addProject = document.createElement('button');
-  addProject.type = 'button';
-  addProject.id = 'new-project';
-  addProject.className = 'menu-new';
-  addProject.textContent = '新建项目';
-  projectMenu.append(addProject);
+  fillProjectMenu(projectMenu, workspace, handlers);
   }
   createIcons({ icons });
+  // 图标渲染后高度才定，这时再恢复滚动位置；切换了入口才把它滚进视野，平时不打扰用户的滚动。
+  railGroups.scrollTop = railScroll;
+  const railCurrent = activeEntry ?? surface;
+  if (railCurrent !== lastRailCurrent) {
+    lastRailCurrent = railCurrent;
+    railGroups.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  }
 
   document.querySelectorAll<HTMLButtonElement>('header [data-tab]').forEach(button => {
     button.onclick = () => handlers.onSurface(button.dataset.tab as Kind);
@@ -1882,7 +2204,7 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
       handlers.onRenameProject(button.dataset.renameProject!);
     };
   });
-  right.querySelector<HTMLButtonElement>('#open-calc')!.onclick = () => { closeMenus(); handlers.onOpenCalc(); };
+  right.querySelector<HTMLButtonElement>('#open-calc')?.addEventListener('click', () => { closeMenus(); handlers.onOpenCalc(); });
   const projectCurrent = left.querySelector<HTMLButtonElement>('#project-current');
   if (projectCurrent) {
     projectCurrent.onclick = e => {
@@ -1900,18 +2222,19 @@ export function renderNav(workspace: Workspace, surface: Kind, handlers: NavHand
   settings.onclick = e => {
     e.stopPropagation();
     closeMenus();
-    void openSettingsDialog(workspace.user.email, handlers.onLogout, handlers.onLogin);
+    void openSettingsDialog(workspace.user.email, handlers.onLogout, handlers.onLogin, shell);
   };
 }
 
 /** 持仓模式下的顶部导航：投资组合下拉（新建/重命名/删除）+ 两个功能链接。 */
 function renderPortfolioNav(left: HTMLElement, state: PortfolioNavState, handlers: NavHandlers) {
-  const isAll = state.currentId === ALL_PORTFOLIOS_ID && state.items.length > 0;
+  const noun = state.noun || '投资组合';
+  const isAll = state.aggregate !== false && state.currentId === ALL_PORTFOLIOS_ID && state.items.length > 0;
   const current = isAll ? { id: ALL_PORTFOLIOS_ID, name: ALL_PORTFOLIOS_NAME } : (state.items.find(item => item.id === state.currentId) ?? null);
   const trigger = left.querySelector<HTMLButtonElement>('#portfolio-current')!;
-  trigger.querySelector('span')!.textContent = current ? current.name : (state.items.length ? '选择投资组合' : '新建投资组合');
+  trigger.querySelector('span')!.textContent = current ? current.name : (state.items.length ? `选择${noun}` : `新建${noun}`);
   trigger.classList.toggle('is-aggregate', isAll);
-  trigger.querySelector('i[data-lucide]')?.setAttribute('data-lucide', isAll ? 'layers' : 'briefcase-business');
+  trigger.querySelector('i[data-lucide]')?.setAttribute('data-lucide', isAll ? 'layers' : (state.aggregate === false ? 'flask-conical' : 'briefcase-business'));
   const menu = left.querySelector<HTMLElement>('.portfolio-tab .menu')!;
   state.items.forEach(item => {
     const row = document.createElement('div');
@@ -1939,7 +2262,7 @@ function renderPortfolioNav(left: HTMLElement, state: PortfolioNavState, handler
     row.append(button, edit, remove);
     menu.append(row);
   });
-  if (state.items.length) {
+  if (state.aggregate !== false && state.items.length) {
     const all = document.createElement('button');
     all.type = 'button';
     all.className = `menu-aggregate${isAll ? ' active' : ''}`;
@@ -1953,7 +2276,7 @@ function renderPortfolioNav(left: HTMLElement, state: PortfolioNavState, handler
   const add = document.createElement('button');
   add.type = 'button';
   add.className = 'menu-new';
-  add.textContent = '新建投资组合';
+  add.textContent = `新建${noun}`;
   add.addEventListener('click', () => { closeMenus(); handlers.onNewPortfolio(); });
   menu.append(add);
   trigger.onclick = e => {
@@ -1965,7 +2288,10 @@ function renderPortfolioNav(left: HTMLElement, state: PortfolioNavState, handler
   };
 
   const views = left.querySelector<HTMLElement>('.portfolio-views')!;
-  PORTFOLIO_VIEWS.forEach(item => {
+  const viewItems = state.backtest
+    ? [...PORTFOLIO_VIEWS, { id: 'backtest' as const, label: '净值和收益回测', icon: 'history' }]
+    : PORTFOLIO_VIEWS;
+  viewItems.forEach(item => {
     const link = document.createElement('button');
     link.type = 'button';
     link.className = 'portfolio-view-link recent-link';
@@ -1975,6 +2301,94 @@ function renderPortfolioNav(left: HTMLElement, state: PortfolioNavState, handler
     link.innerHTML = `<i data-lucide="${item.icon}"></i><span></span>`;
     link.querySelector('span')!.textContent = item.label;
     link.addEventListener('click', () => { closeMenus(); handlers.onPortfolioView(item.id); });
+    views.append(link);
+  });
+}
+
+const INFORMATION_VIEWS: Array<{ id: InformationNavView; label: string; icon: string }> = [
+  { id: 'today', label: '今日资讯', icon: 'sunrise' },
+  { id: 'review', label: '深入点评', icon: 'scan-search' },
+];
+
+function renderInformationNav(left: HTMLElement, state: InformationNavState, handlers: NavHandlers) {
+  const current = state.items.find(item => item.id === state.currentId) ?? null;
+  const trigger = left.querySelector<HTMLButtonElement>('#information-current')!;
+  trigger.querySelector('span')!.textContent = current ? current.name : (state.items.length ? '选择资讯组' : '新建资讯组');
+  const menu = left.querySelector<HTMLElement>('.information-tab .menu')!;
+  state.items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'menu-row';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = item.id === state.currentId ? 'active' : '';
+    button.textContent = item.name;
+    button.addEventListener('click', () => { closeMenus(); handlers.onSelectInformation(item.id); });
+    row.append(button);
+    if (item.kind !== 'favorites') {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'menu-edit';
+      edit.title = '编辑';
+      edit.setAttribute('aria-label', `编辑 ${item.name}`);
+      edit.innerHTML = '<i data-lucide="pencil"></i>';
+      edit.addEventListener('click', e => { e.stopPropagation(); closeMenus(); handlers.onRenameInformation(item.id); });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'menu-edit menu-delete';
+      remove.title = '删除';
+      remove.setAttribute('aria-label', `删除 ${item.name}`);
+      remove.innerHTML = '<i data-lucide="trash-2"></i>';
+      remove.addEventListener('click', e => { e.stopPropagation(); closeMenus(); handlers.onDeleteInformation(item.id); });
+      row.append(edit, remove);
+    }
+    menu.append(row);
+  });
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'menu-new';
+  add.textContent = '新建资讯组';
+  add.addEventListener('click', () => { closeMenus(); handlers.onNewInformation(); });
+  menu.append(add);
+  trigger.onclick = e => {
+    e.stopPropagation();
+    const open = menu.hidden;
+    closeMenus();
+    menu.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+  };
+
+  const views = left.querySelector<HTMLElement>('.information-views')!;
+  INFORMATION_VIEWS.forEach(item => {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'portfolio-view-link recent-link';
+    link.setAttribute('role', 'tab');
+    link.setAttribute('aria-selected', String(state.view === item.id));
+    link.disabled = !current;
+    link.innerHTML = `<i data-lucide="${item.icon}"></i><span></span>`;
+    link.querySelector('span')!.textContent = item.label;
+    link.addEventListener('click', () => { closeMenus(); handlers.onInformationView(item.id); });
+    views.append(link);
+  });
+}
+
+const VALUATION_VIEWS: Array<{ id: ValuationNavView; label: string; icon: string }> = [
+  { id: 'analyses', label: '指标分析', icon: 'chart-column' },
+  { id: 'operations', label: '经营预测', icon: 'chart-no-axes-combined' },
+  { id: 'favorites', label: '分析收藏夹', icon: 'bookmark' },
+];
+
+function renderValuationNav(left: HTMLElement, state: ModuleNavState, handlers: NavHandlers) {
+  const views = left.querySelector<HTMLElement>('.valuation-views')!;
+  VALUATION_VIEWS.forEach(item => {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'portfolio-view-link recent-link';
+    link.setAttribute('role', 'tab');
+    link.setAttribute('aria-selected', String(state.valuationView === item.id));
+    link.innerHTML = `<i data-lucide="${item.icon}"></i><span></span>`;
+    link.querySelector('span')!.textContent = item.label;
+    link.addEventListener('click', () => { closeMenus(); handlers.onValuationView(item.id); });
     views.append(link);
   });
 }

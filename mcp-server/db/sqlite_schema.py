@@ -25,6 +25,8 @@ ALL_DDL = (
         standard_value NUMERIC,
         source_unit TEXT,
         standard_unit TEXT,
+        standard_item_code TEXT,
+        currency TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (ticker_code, fiscal_year, report_period, item_category, source_item_name)

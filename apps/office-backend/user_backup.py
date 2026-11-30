@@ -12,12 +12,11 @@ import sqlite3
 import tempfile
 
 import sqlite_vec
-from information.backup import TABLES as INFORMATION_TABLES, export_rows, restore_rows, validate_rows
 
 OWNED = {'projects': 'owner_id', 'assets': 'owner_id', 'digest_jobs': 'user_id',
     'document_skills': 'user_id', 'assistant_sessions': 'user_id', 'sheet_cache': 'user_id',
     'sheet_charts': 'user_id', 'user_model_configs': 'user_id', 'pdf_folders': 'user_id',
-    'document_folders': 'user_id'}
+    'document_folders': 'user_id', 'project_groups': 'user_id'}
 VECTOR_TABLES = ('pdf_index', 'pdf_chunks', 'pdf_layout_blocks', 'pdf_chunk_vec')
 
 
@@ -60,14 +59,13 @@ def export_user(office, vectors, files, email, account_id, destination):
         payload['local_user_id'] = uid
         payload['preferences'] = {k: v for k, v in local.items() if k not in ('password_hash', 'access_token', 'id', 'email')}
         known = tables(conn)
-        unknown = known - set(OWNED) - set(INFORMATION_TABLES) - {'users', 'quant_runs', 'sqlite_sequence', 'local_backup_records'}
+        unknown = known - set(OWNED) - {name for name in known if name.startswith("information_")} - {'users', 'quant_runs', 'sqlite_sequence', 'local_backup_records'}
         if unknown:
             raise ValueError(f'未识别的本地数据表，停止备份以避免遗漏：{sorted(unknown)}')
         for table, key in OWNED.items():
             payload['tables'][table] = [{**json.loads(r['data']), '__backup_key': r['id']} for r in conn.execute(f'SELECT id,data FROM {table}')
-                if json.loads(r['data']).get(key) == uid] if table in known else []
+                if json.loads(r['data']).get(key) == uid and not (table == 'assets' and json.loads(r['data']).get('kind') == 'information')] if table in known else []
         payload['quant_runs'] = [dict(r) for r in conn.execute('SELECT * FROM quant_runs WHERE owner=?', (uid,))] if 'quant_runs' in known else []
-        payload['information'] = export_rows(conn, uid)
     pdfs = {a['id']: a for a in payload['tables']['assets'] if a.get('kind') == 'pdf'}
     project_ids = {p['id'] for p in payload['tables']['projects']}
     for asset in pdfs.values():
@@ -118,6 +116,9 @@ def export_user(office, vectors, files, email, account_id, destination):
 def validate(payload, uid, email, account_id):
     if payload.get('version') != 1 or payload.get('local_user_id') != uid or payload.get('email') != email.lower() or payload.get('account_id') != account_id:
         raise ValueError('备份与当前用户身份不一致。')
+    # Backups made before project grouping have no row for the new optional table.
+    if set(payload.get('tables', {})) == set(OWNED) - {'project_groups'}:
+        payload['tables']['project_groups'] = []
     if set(payload.get('tables', {})) != set(OWNED):
         raise ValueError('备份表结构不完整。')
     for table, key in OWNED.items():
@@ -126,8 +127,6 @@ def validate(payload, uid, email, account_id):
                 raise ValueError('备份包含其他账号的数据，已拒绝恢复。')
     if any(row.get('owner') != uid for row in payload.get('quant_runs', [])):
         raise ValueError('研究记录归属异常。')
-    if 'information' in payload:
-        validate_rows(payload['information'], uid, projects=payload['tables']['projects'], assets=payload['tables']['assets'])
     pdfs = {r['id'] for r in payload['tables']['assets'] if r.get('kind') == 'pdf'}
     for table, rows in (payload.get('vectors') or {}).get('rows', {}).items():
         if table not in VECTOR_TABLES or any(r.get('document_id') not in pdfs for r in rows):
@@ -151,20 +150,20 @@ def restore_user(office, vectors, files, email, account_id, source):
         if Path(vectors).exists():
             snapshot(vectors, vector_copy, True)
         with closing(db(office_copy)) as conn:
-            if 'information' in payload:
-                restore_rows(conn, payload['information'], uid)
             current_assets = [json.loads(r['data']) for r in conn.execute('SELECT data FROM assets')]
             old_pdf_ids = {a['id'] for a in current_assets if a.get('owner_id') == uid and a.get('kind') == 'pdf'}
             for table, key in OWNED.items():
                 if table not in tables(conn):
                     conn.execute(f'CREATE TABLE {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
-                for row in payload['tables'][table]:
+                rows = [r for r in payload['tables'][table] if not (table == 'assets' and r.get('kind') == 'information')]
+                for row in rows:
                     existing = conn.execute(f'SELECT data FROM {table} WHERE id=?', (row['__backup_key'],)).fetchone()
                     if existing and json.loads(existing[0]).get(key) != uid:
                         raise ValueError('备份标识与其他用户的数据冲突，未执行恢复。')
-                conn.execute(f'DELETE FROM {table} WHERE json_extract(data,?)=?', ('$.' + key, uid))
+                retired = " AND json_extract(data,'$.kind') <> 'information'" if table == 'assets' else ''
+                conn.execute(f'DELETE FROM {table} WHERE json_extract(data,?)=?' + retired, ('$.' + key, uid))
                 conn.executemany(f'INSERT INTO {table} (id,data) VALUES (?,?)',
-                    [(r['__backup_key'], json.dumps({k:v for k,v in r.items() if k != '__backup_key'}, ensure_ascii=False)) for r in payload['tables'][table]])
+                    [(r['__backup_key'], json.dumps({k:v for k,v in r.items() if k != '__backup_key'}, ensure_ascii=False)) for r in rows])
             local = user(conn, email)
             local.update({k: v for k, v in payload.get('preferences', {}).items() if k not in ('id','email','password_hash','access_token')})
             conn.execute('UPDATE users SET data=? WHERE id=?', (json.dumps(local, ensure_ascii=False), uid))

@@ -20,11 +20,12 @@ for _path in (str(MCP_ROOT), str(REPO_DIR), str(SERVICE_DIR)):
         sys.path.insert(0, _path)
 
 import a_share_statement_repository as a_share  # noqa: E402
+import standard_item_repository as standard_items  # noqa: E402
 import statement_service  # noqa: E402
 from statement_repository import security_exists, statement_ticker_exists  # noqa: E402
 
 NEGATIVE_TTL_SECONDS = 600
-SUPPORTED_MARKETS = {"SH", "SZ", "BJ", "HK"}
+SUPPORTED_MARKETS = {"SH", "SZ", "BJ", "HK", "US"}
 
 _locks_guard = threading.Lock()
 _ticker_locks: dict[str, threading.Lock] = {}
@@ -85,6 +86,8 @@ def resolve_statement_ticker(code: str) -> tuple[str, str]:
     text = code.strip().upper()
     if not text:
         raise ValueError("ticker_code 为空")
+    if text.endswith(".US"):
+        return text, "US"
     if "." in text:
         symbol, market = text.split(".", 1)
         market = market.upper()
@@ -114,6 +117,10 @@ def _sync_market(ticker_code: str, market: str) -> dict[str, Any]:
         import eastmoney_repository as hk
 
         return hk.sync_hk_financial_statements(ticker_code)
+    if market == "US":
+        import us_statement_repository as us
+
+        return us.sync_us_financial_statements(ticker_code)
     return a_share.sync_a_share_financial_statements(ticker_code, source="auto")
 
 
@@ -133,15 +140,6 @@ def ensure_statements(ticker: str) -> dict[str, Any]:
         cached = _cached_negative(ticker_code)
         if cached is not None:
             return cached
-        if market == "US":
-            return _remember_negative(
-                ticker_code,
-                _sync_payload(
-                    status="unavailable",
-                    ticker_code=ticker_code,
-                    message=f"暂无美股财报数据源，无法补齐 {ticker_code}。",
-                ),
-            )
         if market not in SUPPORTED_MARKETS:
             return _remember_negative(
                 ticker_code,
@@ -190,6 +188,15 @@ def ensure_statements(ticker: str) -> dict[str, Any]:
             saved=saved,
             message=f"库中没有 {ticker_code} 的财报，已从{source}补齐。",
         )
+
+
+def ensure_statement_currency(ticker_code: str, market: str) -> str | None:
+    """返回该证券最新一期财报的币种；加「币种」列之前入库的数据按市场默认币种补上。"""
+    if standard_items.statement_currency_missing(ticker_code):
+        default = standard_items.DEFAULT_CURRENCY.get(standard_items.market_class(market) or "")
+        if default:
+            standard_items.set_statement_currency(ticker_code, default)
+    return standard_items.statement_currency(ticker_code)
 
 
 def query_statements_with_sync(

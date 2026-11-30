@@ -1,6 +1,6 @@
 {
   "name": "youjulab-desktop",
-  "version": "0.1.0",
+  "version": "0.1.4",
   "private": true,
   "description": "youjulab Electron shell — local SqliteStore + remote embedding/portfolio",
   "main": "main.mjs",
@@ -65,7 +65,10 @@
         "dir"
       ],
       "category": "public.app-category.productivity",
-      "identity": null
+      "identity": null,
+      "extendInfo": {
+        "CFBundleDisplayName": "有据"
+      }
     },
     "win": {
       "icon": "build/icon.ico",

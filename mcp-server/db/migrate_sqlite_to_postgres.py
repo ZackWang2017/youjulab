@@ -29,7 +29,7 @@ from scheduler.pg_run_store import _DDL as SCHEDULER_DDL
 
 TABLES = ('accounts', 'securities', 'financial_item_mappings', 'financial_statements',
           'portfolios', 'portfolio_holdings', 'portfolio_transactions',
-          'security_close_prices', 'fx_rates_daily', 'portfolio_nav_daily',
+          'security_close_prices', 'fx_rates_daily', 'portfolio_nav_daily', 'portfolio_backtests',
           'scheduled_task_runs', 'external_search_daily')
 LOCAL_ONLY_TABLES = {'information_groups', 'information_items', 'information_reviews'}
 USAGE_DDL = '''CREATE TABLE IF NOT EXISTS external_search_daily (

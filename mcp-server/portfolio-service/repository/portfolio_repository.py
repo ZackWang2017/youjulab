@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS portfolios (
     owner_id      TEXT NOT NULL,
     name          VARCHAR(80) NOT NULL,
     base_currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+    kind          VARCHAR(16) NOT NULL DEFAULT 'holding',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -104,6 +105,22 @@ CREATE TABLE IF NOT EXISTS fx_rates_daily (
     PRIMARY KEY (currency, rate_date)
 );
 
+CREATE TABLE IF NOT EXISTS portfolio_backtests (
+    id            BIGSERIAL PRIMARY KEY,
+    portfolio_id  BIGINT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+    name          VARCHAR(80) NOT NULL,
+    mode          VARCHAR(16) NOT NULL,
+    months        INTEGER,
+    years         INTEGER,
+    start_year    INTEGER,
+    end_year      INTEGER,
+    rebalance     VARCHAR(16),
+    lot_size      INTEGER,
+    result        TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_portfolio_backtests_pf ON portfolio_backtests (portfolio_id, created_at);
+
 CREATE TABLE IF NOT EXISTS portfolio_nav_daily (
     portfolio_id       BIGINT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
     nav_date           DATE NOT NULL,
@@ -134,6 +151,25 @@ def ensure_schema() -> None:
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(_DDL)
+                # 已有库补 kind。SQLite 不支持 ADD COLUMN IF NOT EXISTS。
+                if isinstance(conn, SqliteConnection):
+                    cur.execute("PRAGMA table_info(portfolios)")
+                    columns = {row["name"] for row in cur.fetchall()}
+                    if "kind" not in columns:
+                        cur.execute("ALTER TABLE portfolios ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'holding'")
+                    cur.execute("PRAGMA table_info(portfolio_backtests)")
+                    backtest_columns = {row["name"] for row in cur.fetchall()}
+                    if "rebalance" not in backtest_columns:
+                        cur.execute("ALTER TABLE portfolio_backtests ADD COLUMN rebalance VARCHAR(16)")
+                    if "lot_size" not in backtest_columns:
+                        cur.execute("ALTER TABLE portfolio_backtests ADD COLUMN lot_size INTEGER")
+                    if "result" not in backtest_columns:
+                        cur.execute("ALTER TABLE portfolio_backtests ADD COLUMN result TEXT")
+                else:
+                    cur.execute("ALTER TABLE portfolios ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'holding'")
+                    cur.execute("ALTER TABLE portfolio_backtests ADD COLUMN IF NOT EXISTS rebalance VARCHAR(16)")
+                    cur.execute("ALTER TABLE portfolio_backtests ADD COLUMN IF NOT EXISTS lot_size INTEGER")
+                    cur.execute("ALTER TABLE portfolio_backtests ADD COLUMN IF NOT EXISTS result TEXT")
         _schema_ready = True
 
 
@@ -155,13 +191,13 @@ def _placeholders(count: int) -> str:
 # 组合
 # ---------------------------------------------------------------------------
 
-def list_portfolios(owner_id: str) -> list[dict]:
+def list_portfolios(owner_id: str, kind: str = "holding") -> list[dict]:
     ensure_schema()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT * FROM portfolios WHERE owner_id = %s ORDER BY created_at, id",
-                (owner_id,),
+                "SELECT * FROM portfolios WHERE owner_id = %s AND kind = %s ORDER BY created_at, id",
+                (owner_id, kind),
             )
             return [dict(r) for r in cur.fetchall()]
 
@@ -177,13 +213,13 @@ def get_portfolio(owner_id: str, portfolio_id: int) -> dict | None:
             return _row(cur.fetchone())
 
 
-def create_portfolio(owner_id: str, name: str, base_currency: str = "CNY") -> dict:
+def create_portfolio(owner_id: str, name: str, base_currency: str = "CNY", kind: str = "holding") -> dict:
     ensure_schema()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO portfolios (owner_id, name, base_currency) VALUES (%s, %s, %s) RETURNING *",
-                (owner_id, name, base_currency),
+                "INSERT INTO portfolios (owner_id, name, base_currency, kind) VALUES (%s, %s, %s, %s) RETURNING *",
+                (owner_id, name, base_currency, kind),
             )
             return dict(cur.fetchone())
 
@@ -523,6 +559,80 @@ def replace_nav_series(portfolio_id: int, rows: list[dict]) -> int:
                     ],
                 )
     return len(rows)
+
+
+# ---------------------------------------------------------------------------
+# 回测：保存名称、区间和算完的曲线。行情本身不落库。
+# ---------------------------------------------------------------------------
+
+def list_backtests(portfolio_id: int) -> list[dict]:
+    ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, portfolio_id, name, mode, months, years, start_year, end_year,
+                       rebalance, lot_size, created_at
+                FROM portfolio_backtests
+                WHERE portfolio_id = %s
+                ORDER BY created_at DESC, id DESC
+                """,
+                (portfolio_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+
+def get_backtest(portfolio_id: int, backtest_id: int) -> dict | None:
+    ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM portfolio_backtests WHERE portfolio_id = %s AND id = %s",
+                (portfolio_id, backtest_id),
+            )
+            return _row(cur.fetchone())
+
+
+def insert_backtest(portfolio_id: int, fields: dict) -> dict:
+    ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO portfolio_backtests
+                    (portfolio_id, name, mode, months, years, start_year, end_year, rebalance, lot_size, result)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, portfolio_id, name, mode, months, years, start_year, end_year,
+                          rebalance, lot_size, created_at
+                """,
+                (
+                    portfolio_id, fields["name"], fields["mode"], fields.get("months"),
+                    fields.get("years"), fields.get("start_year"), fields.get("end_year"),
+                    fields.get("rebalance"), fields.get("lot_size"), fields.get("result"),
+                ),
+            )
+            return dict(cur.fetchone())
+
+
+def save_backtest_result(portfolio_id: int, backtest_id: int, result: str) -> None:
+    ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE portfolio_backtests SET result = %s WHERE portfolio_id = %s AND id = %s",
+                (result, portfolio_id, backtest_id),
+            )
+
+
+def delete_backtest(portfolio_id: int, backtest_id: int) -> bool:
+    ensure_schema()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM portfolio_backtests WHERE portfolio_id = %s AND id = %s",
+                (portfolio_id, backtest_id),
+            )
+            return cur.rowcount > 0
 
 
 def nav_series(portfolio_id: int) -> list[dict]:

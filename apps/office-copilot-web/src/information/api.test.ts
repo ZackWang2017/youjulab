@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { informationApi, informationSkills } from './api';
 
-vi.mock('../remote/client', () => ({ remoteToken: () => null }));
 
-describe('local information API', () => {
+describe('remote information API', () => {
   const fetchMock = vi.fn();
 
   beforeEach(() => {
     vi.stubGlobal('localStorage', {
-      getItem: (key: string) => key === 'office-token' ? 'local-user-token' : null,
+      getItem: (key: string) => ({ 'office-token': 'local-user-token', 'youju-remote-token': 'remote-user-token', 'youju-remote-base': 'http://remote.test:8000' }[key] || null),
       removeItem: vi.fn(),
     });
     vi.stubGlobal('window', { youju: { officeApiBase: 'http://127.0.0.1:8001' } });
@@ -18,9 +17,9 @@ describe('local information API', () => {
 
   afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
-  it('routes every data operation through Office with the local bearer token', async () => {
-    await informationApi.list('project/id');
-    await informationApi.create({ project_id: 'project/id', name: 'News', kind: 'finance_api' });
+  it('routes data operations to MCP without project or local asset identity', async () => {
+    await informationApi.list();
+    await informationApi.create({ name: 'News', kind: 'finance_api' });
     await informationApi.update(1, { name: 'Updated' });
     await informationApi.remove(1);
     await informationApi.items(1, false, { review: true });
@@ -28,7 +27,7 @@ describe('local information API', () => {
     await informationApi.summary(1);
     await informationApi.reviews(1);
     await informationApi.review(2);
-    await informationApi.clear('project-a');
+    await informationApi.clear();
     await informationApi.favorite(3, false);
     await informationApi.hide(3);
     await informationApi.adapters('finance rss');
@@ -38,16 +37,16 @@ describe('local information API', () => {
     await informationApi.wereadLoginStatus('session/id');
 
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method || 'GET'])).toEqual([
-      ['/groups?project_id=project%2Fid', 'GET'], ['/groups', 'POST'], ['/groups/1', 'PUT'], ['/groups/1', 'DELETE'],
+      ['/groups', 'GET'], ['/groups', 'POST'], ['/groups/1', 'PUT'], ['/groups/1', 'DELETE'],
       ['/groups/1/items?today=0&review=1', 'GET'], ['/groups/1/fetch', 'POST'],
       ['/groups/1/summary', 'GET'], ['/groups/1/reviews', 'GET'], ['/reviews/2', 'GET'],
-      ['/clear?project_id=project-a', 'POST'], ['/items/3/favorite', 'POST'], ['/items/3', 'DELETE'],
+      ['/clear', 'POST'], ['/items/3/favorite', 'POST'], ['/items/3', 'DELETE'],
       ['/adapters?kind=finance%20rss', 'GET'], ['/holdings', 'GET'],
       ['/weread/status', 'GET'], ['/weread/login', 'POST'], ['/weread/login/session%2Fid', 'GET'],
-    ].map(([path, method]) => [`http://127.0.0.1:8001/api/information${path}`, method]));
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ project_id: 'project/id' });
+    ].map(([path, method]) => [`http://remote.test:8000/api/information${path}`, method]));
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty('project_id');
     for (const [, init] of fetchMock.mock.calls) {
-      expect(init.headers.get('Authorization')).toBe('Bearer local-user-token');
+      expect(init.headers.get('Authorization')).toBe('Bearer remote-user-token');
       expect(init.headers.has('X-Remote-Token')).toBe(false);
       if (init.body) expect(init.headers.get('Content-Type')).toBe('application/json');
     }
@@ -63,6 +62,6 @@ describe('local information API', () => {
 
   it('displays legacy favorites names as 资讯收藏栏', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ groups: [{ id: 1, kind: 'favorites', name: '收藏夹' }] })));
-    expect(await informationApi.list('project')).toMatchObject([{ name: '资讯收藏栏' }]);
+    expect(await informationApi.list()).toMatchObject([{ name: '资讯收藏栏' }]);
   });
 });

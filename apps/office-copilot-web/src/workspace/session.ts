@@ -1,7 +1,6 @@
 import { clearPdfFileCache, office, type PdfFileProgress } from '../office-client/client';
 import { remoteToken, setOfflineMode } from '../remote/client';
 import type { Surface } from '../context/types';
-import { informationApi, type InformationKind } from '../information/api';
 
 export type Kind = Surface;
 export interface User {
@@ -24,7 +23,6 @@ export interface Asset {
   placement?: 'user' | 'project';
   encrypted?: boolean;
   locked?: boolean;
-  information_kind?: InformationKind;
 }
 export interface RecentAsset extends Asset {
   project_name: string;
@@ -40,7 +38,7 @@ export interface Workspace {
   recentAssets: RecentAsset[];
 }
 
-const KINDS: Kind[] = ['sheet', 'document', 'pdf', 'strategy', 'mindmap', 'research', 'diagram', 'project_plan', 'calendar', 'information'];
+const KINDS: Kind[] = ['sheet', 'document', 'pdf', 'strategy', 'mindmap', 'research', 'diagram', 'project_plan', 'calendar'];
 const serverRevision = new Map<string, number>();
 /** 已拉取过正文的资产，切换文件时优先直接打开，避免每次重新请求。 */
 const assetCache = new Map<string, Asset>();
@@ -145,6 +143,23 @@ export function knownRevision(id: string) {
   return serverRevision.get(id) ?? 0;
 }
 
+/** Inspect metadata without replacing the cached body or rebasing a local draft. */
+export async function newerAssetRevision(id: string): Promise<number | null> {
+  const meta = await office.json<{ revision: number }>(`/assets/${id}?meta=1`, { cache: 'no-store' });
+  return meta.revision > knownRevision(id) ? meta.revision : null;
+}
+
+export function pauseForExternalChange(id: string): boolean {
+  if (queued?.id !== id) return false;
+  clearTimeout(saveTimer);
+  saveFailed = true;
+  if (!conflictId) {
+    conflictId = id;
+    window.dispatchEvent(new CustomEvent('office-save-conflict', { detail: { id } }));
+  }
+  return true;
+}
+
 export async function flushSave() {
   clearTimeout(saveTimer);
   if (conflictId) return saving;
@@ -188,8 +203,9 @@ export async function flushSave() {
       if (!queued) queued = job;
       saveFailed = true;
       if ((e as { status?: number }).status === 409) {
+        const alreadyPrompted = conflictId === job.id;
         conflictId = job.id;
-        window.dispatchEvent(new CustomEvent('office-save-conflict', { detail: { id: job.id } }));
+        if (!alreadyPrompted) window.dispatchEvent(new CustomEvent('office-save-conflict', { detail: { id: job.id } }));
         return;
       }
       const detail = e instanceof Error ? e.message : String(e);
@@ -244,7 +260,6 @@ export async function resolveSaveConflict(id: string, action: 'overwrite' | 'dis
 }
 
 async function loadAssets(projectId: string) {
-  const groups = await informationApi.list(projectId);
   const assets = {
     sheet: [] as Asset[],
     document: [] as Asset[],
@@ -255,14 +270,9 @@ async function loadAssets(projectId: string) {
     diagram: [] as Asset[],
     project_plan: [] as Asset[],
     calendar: [] as Asset[],
-    information: [] as Asset[],
   };
   await Promise.all(KINDS.map(async kind => {
     assets[kind] = (await office.json<{ assets: Asset[] }>(`/projects/${projectId}/assets?kind=${kind}`)).assets;
-  }));
-  assets.information = assets.information.map(asset => ({
-    ...asset, name: groups.find(group => group.asset_id === asset.id)?.name || asset.name,
-    information_kind: groups.find(group => group.asset_id === asset.id)?.kind,
   }));
   return assets;
 }
@@ -280,7 +290,8 @@ async function loadUserTool(projectId: string, kind: 'calc' | 'notebook') {
 }
 
 export async function loadRecentAssets(projectId: string) {
-  return (await office.json<{ assets: RecentAsset[] }>(`/assets/recent?project_id=${encodeURIComponent(projectId)}`)).assets;
+  return (await office.json<{ assets: RecentAsset[] }>(`/assets/recent?project_id=${encodeURIComponent(projectId)}`)).assets
+    .filter(asset => KINDS.includes(asset.kind as Kind));
 }
 
 export async function reorderRecentAssets(projectId: string, assetIds: string[]) {
@@ -312,7 +323,6 @@ function selectedFrom(assets: Record<Kind, Asset[]>, last: Record<Kind, string |
     diagram: pick(assets.diagram, last.diagram),
     project_plan: pick(assets.project_plan, last.project_plan),
     calendar: pick(assets.calendar, last.calendar),
-    information: pick(assets.information, last.information),
   };
 }
 
@@ -340,7 +350,10 @@ export async function getAsset(id: string, opts?: { force?: boolean; unlock?: bo
     if (cached && assetHasBody(cached)) return cached;
   }
   const headers = opts?.unlock ? filePasswordHeader(id) : undefined;
-  const asset = await office.json<Asset>(`/assets/${id}`, headers ? { headers } : {});
+  const asset = await office.json<Asset>(`/assets/${id}`, {
+    ...(headers ? { headers } : {}),
+    ...(opts?.force ? { cache: 'no-store' as const } : {}),
+  });
   return cacheAsset(asset);
 }
 
@@ -404,6 +417,8 @@ export async function updateAsset(
     body: JSON.stringify(body),
   });
   rememberRevision(saved.id, saved.revision);
+  const cached = assetCache.get(id);
+  if (cached) assetCache.set(id, { ...cached, name: saved.name, placement: saved.placement ?? cached.placement, revision: saved.revision, updated_at: saved.updated_at });
   return saved;
 }
 

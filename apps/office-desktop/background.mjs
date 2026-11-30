@@ -1,9 +1,12 @@
 /** Window-close is hide; actual quit remains an explicit application action. */
-export function hideOnClose(window, shouldQuit) {
+export function hideOnClose(window, shouldQuit, { app, platform = process.platform } = {}) {
   window.on('close', event => {
     if (shouldQuit()) return;
     event.preventDefault();
-    window.hide();
+    // macOS: app.hide() 等同 ⌘H，进程仍留在 Cmd+Tab / Dock。
+    // window.hide() 会在无可见窗口时变成 background-only，Cmd+Tab 找不到。
+    if (platform === 'darwin' && app?.hide) app.hide();
+    else window.hide();
   });
 }
 

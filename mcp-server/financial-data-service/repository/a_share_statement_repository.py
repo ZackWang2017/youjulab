@@ -29,6 +29,7 @@ log = logging.getLogger("financial.a_share")
 A_SHARE_MARKETS = {"SH", "SZ", "BJ"}
 DATA_SOURCE_EM = "东方财富"
 DATA_SOURCE_SINA = "新浪财经"
+DEFAULT_CURRENCY = "CNY"
 
 # 东方财富 A 股宽表。与港股的 RPT_HKF10_* 不同，这里一报告期一行。
 A_SHARE_REPORTS: dict[str, str] = {
@@ -456,6 +457,7 @@ def eastmoney_row_to_records(row: dict, *, ticker_code: str, market_code: str, i
         return []
     used: set[str] = set()
     records: list[em.FinancialStatementRecord] = []
+    currency = em.currency_code(row.get("CURRENCY")) or DEFAULT_CURRENCY
     for field, raw in row.items():
         if field in EM_META_FIELDS or field.endswith(EM_SKIP_SUFFIXES):
             continue
@@ -476,6 +478,8 @@ def eastmoney_row_to_records(row: dict, *, ticker_code: str, market_code: str, i
                 standard_value=amount,
                 source_unit=em.UNIT_YUAN,
                 standard_unit=em.UNIT_YUAN,
+                source_item_code=field,
+                currency=currency,
             )
         )
     return records
@@ -539,6 +543,7 @@ def sina_report_to_records(payload: dict, *, ticker_code: str, market_code: str,
                     standard_value=amount,
                     source_unit=em.UNIT_YUAN,
                     standard_unit=em.UNIT_YUAN,
+                    currency=DEFAULT_CURRENCY,
                 )
             )
     return records

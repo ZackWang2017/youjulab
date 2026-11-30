@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from config import mongo_db, mongo_url
 
-KINDS = ("sheet", "document", "pdf", "strategy", "mindmap", "research", "diagram", "project_plan", "calendar", "calc", "notebook", "outline_template", "information")
+KINDS = ("sheet", "document", "pdf", "strategy", "mindmap", "research", "diagram", "project_plan", "calendar", "calc", "notebook", "outline_template")
 # 每种只保留一份的用户资产。大纲模板可以有多份。
 USER_SINGLETON_KINDS = frozenset({"calendar", "calc", "notebook"})
 USER_KINDS = USER_SINGLETON_KINDS | frozenset({"outline_template"})
@@ -30,11 +30,7 @@ RECENT_ASSET_LIMIT = 8
 
 
 def empty_last_assets() -> dict:
-    return {"sheet": None, "document": None, "pdf": None, "strategy": None, "mindmap": None, "research": None, "diagram": None, "project_plan": None, "calendar": None, "information": None}
-
-
-def default_information(group_id: int) -> dict:
-    return {"format": "invp-information-group-v1", "group_id": group_id}
+    return {"sheet": None, "document": None, "pdf": None, "strategy": None, "mindmap": None, "research": None, "diagram": None, "project_plan": None, "calendar": None}
 
 
 def recent_asset_ids(doc: dict, project_id: str, opened_id: str | None = None) -> list[str]:
@@ -312,6 +308,8 @@ class Store:
     def upsert_pdf_folder_store(self, user_id: str, project_id: str, fields: dict) -> dict: raise NotImplementedError
     def get_document_folder_store(self, user_id: str, project_id: str) -> dict | None: raise NotImplementedError
     def upsert_document_folder_store(self, user_id: str, project_id: str, fields: dict) -> dict: raise NotImplementedError
+    def get_project_group_store(self, user_id: str) -> dict | None: raise NotImplementedError
+    def upsert_project_group_store(self, user_id: str, fields: dict) -> dict: raise NotImplementedError
     def reassign_owner(self, from_user_id: str, to_user_id: str) -> int: raise NotImplementedError
 
 
@@ -329,6 +327,7 @@ class MemoryStore(Store):
         self._user_model_configs: dict[str, dict] = {}
         self._pdf_folders: dict[str, dict] = {}
         self._document_folders: dict[str, dict] = {}
+        self._project_groups: dict[str, dict] = {}
 
     def create_user(self, email: str, password: str) -> dict:
         user = {
@@ -448,7 +447,7 @@ class MemoryStore(Store):
             self.normalize_document_visibility(owner_id, project_id)
         items = [
             copy.deepcopy(a) for a in self._assets.values()
-            if a["owner_id"] == owner_id and asset_in_view(a, project_id, kind)
+            if a["owner_id"] == owner_id and a.get("kind") in KINDS and asset_in_view(a, project_id, kind)
         ]
         items.sort(key=lambda a: a["updated_at"], reverse=True)
         return items
@@ -457,7 +456,7 @@ class MemoryStore(Store):
         found = self._assets.get(asset_id)
         if not found or found["owner_id"] != owner_id:
             return None
-        if found.get("kind") == "information" and not self.project(owner_id, found.get("project_id") or ""):
+        if found.get("kind") not in KINDS:
             return None
         return copy.deepcopy(found)
 
@@ -591,6 +590,11 @@ class MemoryStore(Store):
             folder_store["user_id"] = to_user_id
             folder_store["updated_at"] = now()
             self._document_folders[new_key] = folder_store
+            moved += 1
+        group_store = self._project_groups.pop(from_user_id, None)
+        if group_store and to_user_id not in self._project_groups:
+            group_store.update(id=to_user_id, user_id=to_user_id, updated_at=now())
+            self._project_groups[to_user_id] = group_store
             moved += 1
         if from_user_id in self._user_model_configs and to_user_id not in self._user_model_configs:
             cfg = self._user_model_configs.pop(from_user_id)
@@ -835,6 +839,18 @@ class MemoryStore(Store):
         current["project_id"] = project_id
         current["updated_at"] = now()
         self._document_folders[key] = current
+        return copy.deepcopy(current)
+
+
+    def get_project_group_store(self, user_id: str) -> dict | None:
+        found = self._project_groups.get(user_id)
+        return copy.deepcopy(found) if found else None
+
+    def upsert_project_group_store(self, user_id: str, fields: dict) -> dict:
+        current = self._project_groups.get(user_id) or {"created_at": now()}
+        current.update(copy.deepcopy(fields))
+        current.update(id=user_id, user_id=user_id, updated_at=now())
+        self._project_groups[user_id] = current
         return copy.deepcopy(current)
 
 

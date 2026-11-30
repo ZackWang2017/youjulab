@@ -390,6 +390,7 @@ button.pdf-shot-resize:not(#sheet button):hover { background: transparent; }
   background: #f3e28a; color: #5c4d12; font-size: 11px; line-height: 1.2;
   font-weight: 600; white-space: nowrap; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
 }
+#pdf .annotationLayer .textAnnotation.pdf-note-badge :is(canvas, img) { display: none !important; }
 #pdf .pdf-annot-handle {
   display: none !important;
 }

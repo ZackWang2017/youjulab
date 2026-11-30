@@ -6,6 +6,7 @@ import { DEFAULT_REMOTE, remoteAddress, savedRemoteAddress } from './remote-conf
 import { BackupSession, backupUserKey } from './backup-session.mjs';
 import { createBackgroundTray, hideOnClose } from './background.mjs';
 import { UpdateController } from './update-controller.mjs';
+import { checkRelease, updateBase } from './update-policy.mjs';
 import { fileDigest, remoteBackupList, uploadBackup, downloadBackup, chooseBackup } from './backup-transfer.mjs';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -810,6 +811,34 @@ function startBackend(port, config) {
 }
 
 ipcMain.on('youju:version', event => { event.returnValue = app.getVersion(); });
+let manualVersionCheck = null;
+let manualRelease = null;
+function releaseBase() {
+  try { return updateBase(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).releaseBaseUrl || ''); }
+  catch { return ''; }
+}
+ipcMain.handle('youju:check-version', async event => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('请从主窗口检查更新。');
+  if (!manualVersionCheck) {
+    manualVersionCheck = (async () => {
+      const base = releaseBase();
+      if (!base || !app.isPackaged) return { currentVersion: app.getVersion(), configured: false, available: false,
+        error: !app.isPackaged ? '开发模式不执行安装包更新检查。' : '此安装包未配置版本服务地址。' };
+      const result = await checkRelease({ base, version: app.getVersion(), platform: process.platform, arch: process.arch,
+        cacheFile: path.join(app.getPath('userData'), 'update-state.json') });
+      manualRelease = result.offline ? null : result.release;
+      return { currentVersion: app.getVersion(), latestVersion: result.latestVersion,
+        configured: true, available: Boolean(manualRelease), offline: result.offline, error: result.error || '',
+        notes: manualRelease?.notes || '' };
+    })().finally(() => { manualVersionCheck = null; });
+  }
+  return manualVersionCheck;
+});
+ipcMain.handle('youju:restart-for-update', event => {
+  if (event.sender !== mainWindow?.webContents || !manualRelease) throw new Error('请先检查并确认有新版本。');
+  setImmediate(() => { app.relaunch(); app.quit(); });
+  return { ok: true };
+});
 ipcMain.on('youju:office-api-base', event => {
   event.returnValue = backendPort ? `http://127.0.0.1:${backendPort}` : '';
 });
@@ -1049,7 +1078,7 @@ async function createWindow() {
       sandbox: false,
     },
   });
-  hideOnClose(mainWindow, () => quitRequested || quitReady || !tray);
+  hideOnClose(mainWindow, () => quitRequested || quitReady || !tray, { app });
   mainWindow.on('closed', () => { mainWindow = null; });
   if (icon && process.platform === 'darwin' && app.dock) {
     app.dock.setIcon(icon);
@@ -1086,6 +1115,7 @@ function stopServices() {
 async function openApplication() {
   if (openingWindow || quitRequested) return openingWindow;
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (process.platform === 'darwin') app.show();
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show(); mainWindow.focus();
     return;
@@ -1107,6 +1137,7 @@ function showApplication() {
   if (!app.isReady() || quitRequested) return;
   // Check visible windows first, including a startup update gate still in flight.
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (process.platform === 'darwin') app.show();
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show(); mainWindow.focus();
   } else if (!updateController?.show()) {

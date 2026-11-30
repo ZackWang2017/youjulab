@@ -18,7 +18,7 @@ export interface InformationController {
 export function mountInformation(
   section: HTMLElement,
   reportError: (error: unknown) => void,
-  handlers?: { onOpenFavorites?: () => void; onView?: (view: InformationView) => void },
+  handlers?: { onOpenFavorites?: () => void },
 ): InformationController {
   section.innerHTML = '<div class="info-shell" data-shell></div>';
   const shell = section.querySelector<HTMLElement>('[data-shell]')!;
@@ -78,10 +78,6 @@ export function mountInformation(
     bind();
   }
 
-  function viewTabs() {
-    return `<div class="info-view-tabs" role="tablist" aria-label="资讯功能">${(['today', 'review'] as const).map(mode => `<button type="button" role="tab" data-info-view="${mode}" aria-selected="${view === mode}"><i data-lucide="${mode === 'today' ? 'newspaper' : 'scan-search'}"></i>${mode === 'today' ? '今日资讯' : '深入点评'}</button>`).join('')}</div>`;
-  }
-
   function todayHtml() {
     const favorites = group?.kind === 'favorites';
     const head = `<header class="info-head">
@@ -90,7 +86,6 @@ export function mountInformation(
         ${notice || fetchNotice ? `<p class="info-notice">${noticeMarkup()}</p>` : ''}
       </div>
       <div class="info-head-actions" role="toolbar" aria-label="资讯工具栏">
-        ${viewTabs()}
         <button type="button" data-clear ${loading ? 'disabled' : ''}><i data-lucide="eraser"></i>清理历史信息</button>
         ${group?.kind === 'wechat' ? `<button type="button" data-weread-login ${loading ? 'disabled' : ''}><i data-lucide="qr-code"></i>登录微信读书</button>` : ''}
         ${favorites ? '' : `<button type="button" class="primary" data-fetch ${loading ? 'disabled' : ''}><i data-lucide="download" class="${loading ? 'is-spinning' : ''}"></i>获取今日信息</button>`}
@@ -138,7 +133,6 @@ export function mountInformation(
     const head = `<header class="info-head is-review">
       <div class="info-head-title"><h1>深入点评</h1>${citeRow}</div>
       <div class="info-head-actions" role="toolbar" aria-label="资讯工具栏">
-        ${viewTabs()}
         <div class="info-review-action">
           <button type="button" class="primary" data-review ${loading ? 'disabled' : ''}><i data-lucide="sparkles"></i>生成点评</button>
         </div>
@@ -166,13 +160,6 @@ export function mountInformation(
   }
 
   function bind() {
-    shell.querySelectorAll<HTMLButtonElement>('[data-info-view]').forEach(button => {
-      button.addEventListener('click', () => {
-        const next = button.dataset.infoView as InformationView;
-        if (handlers?.onView) handlers.onView(next);
-        else { view = next; void load(); }
-      });
-    });
     shell.querySelector<HTMLButtonElement>('[data-fetch]')?.addEventListener('click', () => void runFetch());
     shell.querySelectorAll<HTMLButtonElement>('[data-weread-login]').forEach(button => {
       button.addEventListener('click', () => void runWereadLogin());
@@ -240,12 +227,10 @@ export function mountInformation(
   }
 
   async function runClear() {
-    const projectId = group?.project_id;
-    if (!projectId) return;
     if (!await confirmClear()) return;
     if (destroyed) return;
     try {
-      await informationApi.clear(projectId);
+      await informationApi.clear();
       await load();
     } catch (error) {
       onError(error);

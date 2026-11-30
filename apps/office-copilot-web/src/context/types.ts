@@ -1,4 +1,4 @@
-export type Surface = 'sheet' | 'document' | 'pdf' | 'strategy' | 'mindmap' | 'research' | 'diagram' | 'project_plan' | 'calendar' | 'information';
+export type Surface = 'sheet' | 'document' | 'pdf' | 'strategy' | 'mindmap' | 'research' | 'diagram' | 'project_plan' | 'calendar';
 export interface Context {
   document_id: string;
   surface: Surface;

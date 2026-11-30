@@ -48,7 +48,7 @@ def hkex_titles(stock_id: int) -> dict[str, Any]:
             "t1code": "-2",
             "t2Gcode": "-2",
             "t2code": "-2",
-            "rowRange": "5",
+            "rowRange": "20",
             "lang": "zh",
         },
     )

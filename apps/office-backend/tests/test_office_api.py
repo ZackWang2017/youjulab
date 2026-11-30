@@ -1268,7 +1268,7 @@ class OfficeApiTests(unittest.TestCase):
         data = self.auth("owner@example.com")
         jwt = {"Authorization": f"Bearer {data['token']}"}
         catalog = self.client.get("/auth/skills", headers=jwt).json()["skills"]
-        self.assertEqual([item["id"] for item in catalog], ["office"])
+        self.assertEqual([item["id"] for item in catalog], ["office", "workbuddy"])
         token = self.client.get("/auth/access-token", headers=jwt).json()["access_token"]
         skill = self.client.get("/auth/skills/office", headers=jwt)
         self.assertEqual(skill.status_code, 200)
@@ -1284,6 +1284,18 @@ class OfficeApiTests(unittest.TestCase):
         self.assertIn("add_project_plan_task", skill.text)
         self.assertIn("generate_pdf_outline", skill.text)
         self.assertNotIn("announcement-pdf/SKILL.md", skill.text)
+        workbuddy = self.client.get("/auth/skills/workbuddy", headers=jwt)
+        self.assertEqual(workbuddy.status_code, 200)
+        self.assertIn("application/zip", workbuddy.headers.get("content-type", ""))
+        self.assertIn("youjulab.zip", workbuddy.headers.get("content-disposition", ""))
+        self.assertTrue(workbuddy.content.startswith(b"PK"))
+        import io
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(workbuddy.content)) as archive:
+            skill_text = archive.read("SKILL.md").decode("utf-8")
+        self.assertIn(token, skill_text)
+        self.assertNotIn("__ACCESS_TOKEN__", skill_text)
+        self.assertIn("name: youjulab", skill_text)
 
     def test_rotate_token_keeps_projects_on_login_account(self):
         data = self.auth("owner@example.com")

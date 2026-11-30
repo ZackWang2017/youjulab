@@ -1,9 +1,12 @@
-"""净值法与 XIRR 的纯计算，不访问数据库，便于单测。
+"""净值法与收益的纯计算，不访问数据库，便于单测。
 
 净值法（份额法）：
   - 初始净值 1.0；某日有外部资金进出 F（折算 CNY，流入为正）时，按前一日净值折算份额：units += F / nav_prev；
   - 当日净值 nav = 当日总市值 V / units；日收益率 = nav / nav_prev - 1。
-XIRR：把所有外部流水取反（投入为负、取出为正）加上截至当日的总市值作为终值，求年化内部收益率。
+收益：从首次有市值的那天起算。起始现金流用当天总市值（已经入账的本金），
+之后的外部流水才按实际进出计入，终值是当天总市值。这样把「历史成本 ≠ 入账日市值」
+的浮盈浮亏留在累计收益里，不挤进很短的持有期再年化。
+持有不满一年时曲线上存的是区间收益率；满一年后由统计接口换算成年化。
 """
 from __future__ import annotations
 
@@ -21,9 +24,9 @@ _Q_NAV = Decimal("0.000001")
 _Q_UNITS = Decimal("0.00000001")
 _Q_RATE = Decimal("0.00000001")
 
-# 持仓数量增加的动作；其余动作减少
-_INCREASE_ACTIONS = {"buy", "add", "deposit", "cash_in", "dividend"}
-_DECREASE_ACTIONS = {"reduce", "close", "withdraw", "cash_out"}
+# 持仓数量增加的动作；其余动作减少。fx_in/fx_out 为跨币种结算换汇，只改现金账户数量。
+_INCREASE_ACTIONS = {"buy", "add", "deposit", "cash_in", "fx_in", "dividend"}
+_DECREASE_ACTIONS = {"reduce", "close", "withdraw", "cash_out", "fx_out"}
 
 
 @dataclass(slots=True)
@@ -157,6 +160,8 @@ def compute_nav_series(
     cum_in = ZERO
     cum_out = ZERO
     flows: list[Flow] = []
+    # 首次有市值的日期和当天市值。收益从这里起算，不用入账日的历史成本。
+    anchor: tuple[date, Decimal] | None = None
     out: list[NavPoint] = []
 
     for day in eval_days:
@@ -215,7 +220,16 @@ def compute_nav_series(
         else:
             nav = value / units
             daily = (nav / nav_prev - ONE) if nav_prev else None
-        xirr_value = xirr([(f.day, -f.amount_cny) for f in flows] + [(day, value)]) if flows else None
+        if anchor is None and value > 0:
+            anchor = (day, value)
+        xirr_value = None
+        if anchor is not None and day > anchor[0]:
+            cashflows: list[tuple[date, Decimal]] = [(anchor[0], -anchor[1])]
+            for item in flows:
+                if item.day > anchor[0] and item.amount_cny:
+                    cashflows.append((item.day, -item.amount_cny))
+            cashflows.append((day, value))
+            xirr_value = portfolio_return(cashflows)
         out.append(
             NavPoint(
                 nav_date=day,
@@ -235,6 +249,7 @@ def compute_nav_series(
 
 MIN_XIRR_SPAN_DAYS = 7
 MAX_XIRR = 10.0  # 年化 1000% 以上视为噪声（持有期太短），不展示
+ANNUALIZE_AFTER_DAYS = 365
 
 
 def _bounded(rate: float) -> Decimal | None:
@@ -243,21 +258,17 @@ def _bounded(rate: float) -> Decimal | None:
     return Decimal(repr(rate))
 
 
-def xirr(cashflows: Sequence[tuple[date, Decimal]], *, guess: float = 0.1) -> Decimal | None:
-    """年化内部收益率。至少要有一笔负（投入）和一笔正（取出/终值）现金流，否则返回 None。
-
-    持有期不足 ``MIN_XIRR_SPAN_DAYS`` 天时年化没有意义，返回 None。
-    """
+def _signed_flows(cashflows: Sequence[tuple[date, Decimal]]) -> list[tuple[date, float]]:
     flows = [(d, float(a)) for d, a in cashflows if a]
     if len(flows) < 2:
-        return None
+        return []
     if not any(a < 0 for _, a in flows) or not any(a > 0 for _, a in flows):
-        return None
-    t0 = min(d for d, _ in flows)
-    t1 = max(d for d, _ in flows)
-    if (t1 - t0).days < MIN_XIRR_SPAN_DAYS:
-        return None
-    times = [((d - t0).days / 365.0, a) for d, a in flows]
+        return []
+    return flows
+
+
+def _solve_irr(times: Sequence[tuple[float, float]], *, guess: float = 0.1, high: float = MAX_XIRR) -> float | None:
+    """对给定时间权重求使净现值为 0 的收益率。``times`` 为 ``(时间权重, 金额)``。"""
 
     def npv(rate: float) -> float:
         return sum(a / (1.0 + rate) ** t for t, a in times)
@@ -273,7 +284,7 @@ def xirr(cashflows: Sequence[tuple[date, Decimal]], *, guess: float = 0.1) -> De
         except (OverflowError, ZeroDivisionError):
             break
         if abs(value) < 1e-7:
-            return _bounded(rate)
+            return rate
         if slope == 0:
             break
         step = value / slope
@@ -286,28 +297,105 @@ def xirr(cashflows: Sequence[tuple[date, Decimal]], *, guess: float = 0.1) -> De
         rate = new_rate
     try:
         if abs(npv(rate)) < 1e-5 and rate > -0.999999:
-            return _bounded(rate)
+            return rate
     except (OverflowError, ZeroDivisionError):
         pass
 
-    # 牛顿法不收敛时用二分法兜底
-    low, high = -0.999999, MAX_XIRR
+    low, upper = -0.999999, high
     try:
-        f_low, f_high = npv(low), npv(high)
+        f_low, f_high = npv(low), npv(upper)
     except (OverflowError, ZeroDivisionError):
         return None
     if f_low * f_high > 0:
         return None
     for _ in range(200):
-        mid = (low + high) / 2
+        mid = (low + upper) / 2
         f_mid = npv(mid)
-        if abs(f_mid) < 1e-7 or (high - low) < 1e-10:
-            return _bounded(mid)
+        if abs(f_mid) < 1e-7 or (upper - low) < 1e-10:
+            return mid
         if f_low * f_mid < 0:
-            high, f_high = mid, f_mid
+            upper, f_high = mid, f_mid
         else:
             low, f_low = mid, f_mid
-    return _bounded((low + high) / 2)
+    return (low + upper) / 2
+
+
+def xirr(cashflows: Sequence[tuple[date, Decimal]], *, guess: float = 0.1) -> Decimal | None:
+    """年化内部收益率。至少要有一笔负（投入）和一笔正（取出/终值）现金流，否则返回 None。
+
+    持有期不足 ``MIN_XIRR_SPAN_DAYS`` 天时年化没有意义，返回 None。
+    """
+    flows = _signed_flows(cashflows)
+    if not flows:
+        return None
+    t0 = min(d for d, _ in flows)
+    t1 = max(d for d, _ in flows)
+    if (t1 - t0).days < MIN_XIRR_SPAN_DAYS:
+        return None
+    times = [((d - t0).days / 365.0, a) for d, a in flows]
+    rate = _solve_irr(times, guess=guess)
+    if rate is None:
+        return None
+    return _bounded(rate)
+
+
+def portfolio_return(cashflows: Sequence[tuple[date, Decimal]]) -> Decimal | None:
+    """区间资金加权收益率，不年化。起点到终点不足 1 天时返回 None。"""
+    flows = _signed_flows(cashflows)
+    if not flows:
+        return None
+    t0 = min(d for d, _ in flows)
+    t1 = max(d for d, _ in flows)
+    span = (t1 - t0).days
+    if span < 1:
+        return None
+    times = [((d - t0).days / span, a) for d, a in flows]
+    rate = _solve_irr(times, guess=0.0, high=100.0)
+    if rate is None or rate <= -0.999999:
+        return None
+    return Decimal(repr(rate))
+
+
+def annualize(period: Decimal | None, span_days: int) -> Decimal | None:
+    """把区间收益率换算成按 365 天计的年化收益率。持有期过短时放大的结果会被截掉。"""
+    if period is None or span_days <= 0:
+        return None
+    base = 1.0 + float(period)
+    if base <= 0:
+        return None
+    try:
+        rate = base ** (365.0 / span_days) - 1.0
+    except OverflowError:
+        return None
+    return _bounded(rate)
+
+
+def book_cashflows(
+    series: Sequence[dict],
+    terminal_day: date,
+    terminal_value: Decimal,
+) -> list[tuple[date, Decimal]]:
+    """收益现金流：首次有市值的那天记一笔负的总市值，其后的外部流水按实际进出，最后是终值。"""
+    anchor_day: date | None = None
+    anchor_value = ZERO
+    for row in series:
+        value = Decimal(row["total_value_cny"])
+        if value > 0:
+            anchor_day = row["nav_date"]
+            anchor_value = value
+            break
+    if anchor_day is None or terminal_day <= anchor_day:
+        return []
+    flows: list[tuple[date, Decimal]] = [(anchor_day, -anchor_value)]
+    for row in series:
+        day = row["nav_date"]
+        if day <= anchor_day or day > terminal_day:
+            continue
+        flow = Decimal(row.get("net_flow_cny") or 0)
+        if flow:
+            flows.append((day, -flow))
+    flows.append((terminal_day, terminal_value))
+    return flows
 
 
 TRADING_DAYS_PER_YEAR = 252

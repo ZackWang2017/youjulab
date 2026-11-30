@@ -1,6 +1,7 @@
 """持仓管理：净值法、XIRR、行情解析、计划任务调度与 REST 入口。全部不访问数据库和外网。"""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from datetime import date, datetime, time, timedelta, timezone
@@ -22,10 +23,12 @@ sys.path.insert(0, str(HERE / "financial-data-service" / "repository"))
 import account_jwt  # noqa: E402
 import market_quote_repository as market  # noqa: E402
 import market_sync_service  # noqa: E402
+import backtest_service as backtests  # noqa: E402
 import portfolio_endpoint  # noqa: E402
+import portfolio_repository as portfolio_repo  # noqa: E402
 import portfolio_service as service  # noqa: E402
 from market_session import last_closed_session_date, mark_price, session_in_progress  # noqa: E402
-from nav_service import DatedSeries, PricingContext, compute_nav_series, previous_weekday, xirr  # noqa: E402
+from nav_service import DatedSeries, PricingContext, annualize, compute_nav_series, portfolio_return, previous_weekday, xirr  # noqa: E402
 from scheduler.daily_scheduler import DailyTask, DailyTaskScheduler, MemoryRunStore  # noqa: E402
 
 TZ = timezone.utc
@@ -253,6 +256,30 @@ class XirrTests(unittest.TestCase):
         self.assertIsNone(xirr([(date(2025, 1, 1), D("-100")), (date(2025, 6, 1), D("-50"))]))
         self.assertIsNone(xirr([(date(2025, 1, 1), D("-100")), (date(2025, 1, 3), D("150"))]))
         self.assertIsNone(xirr([(date(2025, 1, 1), D("-100"))]))
+
+    def test_short_book_uses_opening_market_value_and_skips_annualizing(self):
+        """入账日按历史成本记投入、按更高的收盘价估值时，不把这笔浮盈年化进几十天。"""
+        rows = [tx("2026-10-17", "QQQ.US", "buy", "100", price="100", flow="10000")]
+        pricing = PricingContext(closes={
+            "QQQ.US": DatedSeries([(date(2026, 10, 17), D("125")), (date(2026, 11, 26), D("114"))]),
+        })
+        points = compute_nav_series(rows, pricing, end=date(2026, 11, 26))
+        self.assertEqual(points[0].cum_invested_cny, D("10000.0000"))
+        self.assertEqual(points[0].total_value_cny, D("12500.0000"))
+        self.assertIsNone(points[0].xirr)
+        self.assertAlmostEqual(float(points[-1].xirr), 114 / 125 - 1, places=4)
+        # 同一笔现金流若按成本起算再年化，会变成数百个百分点
+        distorted = xirr([(date(2026, 10, 17), D("-10000")), (date(2026, 11, 26), D("11400"))])
+        self.assertGreater(float(distorted), 1)
+        self.assertLess(abs(float(points[-1].xirr)), 0.2)
+
+    def test_period_return_annualizes_only_after_a_year(self):
+        period = portfolio_return([(date(2026, 1, 1), D("-100")), (date(2026, 2, 1), D("110"))])
+        self.assertAlmostEqual(float(period), 0.1, places=4)
+        blown_up = annualize(period, 31)
+        self.assertIsNotNone(blown_up)
+        self.assertGreater(float(blown_up), 1)
+        self.assertAlmostEqual(float(annualize(D("0.05"), 365)), 0.05, places=6)
 
     def test_previous_weekday_skips_weekend(self):
         self.assertEqual(previous_weekday(date(2026, 10, 19)), date(2026, 10, 16))  # 周一 → 上周五
@@ -699,6 +726,150 @@ class ServiceValidationTests(unittest.TestCase):
             service._when("2999-01-01")
         self.assertEqual(service._json({"a": D("1.50"), "d": date(2026, 1, 1)}), {"a": "1.50", "d": "2026-01-01"})
 
+    def test_fx_cross_rate_via_cny(self):
+        fx = market.FxRates(usd_cny=D("7.20"), hkd_cny=D("0.90"), fetched_at=datetime.now())
+        with patch.object(market, "get_fx_rates", return_value=fx):
+            self.assertEqual(service._fx_cross_rate("HKD", "HKD"), D("1"))
+            self.assertEqual(service._fx_cross_rate("HKD", "CNY"), D("0.900000"))
+            # 1 USD = 7.2 CNY, 1 HKD = 0.9 CNY → 1 USD = 8 HKD
+            self.assertEqual(service._fx_cross_rate("USD", "HKD"), D("8.000000"))
+
+    def test_settle_cash_same_currency_keeps_cash_out(self):
+        cash = {"id": 9, "ticker_code": "HKD.CASH", "shares": D("50000")}
+        updates: list[tuple] = []
+        txs: list[dict] = []
+        with patch.object(service.repo, "find_open_holding", return_value=cash), \
+             patch.object(service.repo, "update_holding", side_effect=lambda *a, **k: updates.append((a, k))), \
+             patch.object(service.repo, "insert_transaction", side_effect=lambda _pid, fields: txs.append(fields)):
+            service._settle_cash(1, "HKD", D("40000"), direction="out", when=datetime.now(TZ), note=None)
+        self.assertEqual(updates[0][1]["shares"], D("10000"))
+        self.assertEqual(txs[0]["action"], "cash_out")
+        self.assertEqual(txs[0]["currency"], "HKD")
+        self.assertEqual(txs[0]["amount"], D("40000"))
+
+    def test_settle_cash_cross_currency_writes_fx_out(self):
+        cash = {"id": 3, "ticker_code": "CNY.CASH", "shares": D("100000")}
+        fx = market.FxRates(usd_cny=D("7.20"), hkd_cny=D("0.90"), fetched_at=datetime.now())
+        updates: list[tuple] = []
+        txs: list[dict] = []
+        with patch.object(market, "get_fx_rates", return_value=fx), \
+             patch.object(service.repo, "find_open_holding", return_value=cash), \
+             patch.object(service.repo, "update_holding", side_effect=lambda *a, **k: updates.append((a, k))), \
+             patch.object(service.repo, "insert_transaction", side_effect=lambda _pid, fields: txs.append(fields)):
+            service._settle_cash(
+                1, "HKD", D("40000"), direction="out", when=datetime.now(TZ), note="自测",
+                settle_currency="CNY", purpose="买入 00700.HK",
+            )
+        # 40000 HKD * 0.9 = 36000 CNY
+        self.assertEqual(updates[0][1]["shares"], D("64000"))
+        self.assertEqual(txs[0]["action"], "fx_out")
+        self.assertEqual(txs[0]["currency"], "CNY")
+        self.assertEqual(txs[0]["amount"], D("36000.000000"))
+        self.assertEqual(txs[0]["price"], D("0.900000"))
+        self.assertIn("换汇：40000.00 HKD → 36000.00 CNY", txs[0]["note"])
+        self.assertIn("买入 00700.HK", txs[0]["note"])
+        self.assertIn("自测", txs[0]["note"])
+
+    def test_nav_reconstructs_fx_cash_moves(self):
+        rows = [
+            tx("2026-01-01", "CNY.CASH", "deposit", "100000", flow="100000", id=1),
+            tx("2026-01-02", "CNY.CASH", "fx_out", "36000", price="0.9", id=2),
+            tx("2026-01-02", "00700.HK", "buy", "100", price="400", currency="HKD", id=3),
+        ]
+        pricing = PricingContext(
+            closes={"00700.HK": DatedSeries([(date(2026, 1, 2), D("400"))])},
+            fx={"HKD": DatedSeries([(date(2026, 1, 1), D("0.9"))])},
+            fallback_fx={"HKD": D("0.9")},
+        )
+        points = compute_nav_series(rows, pricing, end=date(2026, 1, 2))
+        # 现金 64000 + 港股 40000*0.9 = 100000，无外部流出
+        self.assertEqual(points[-1].total_value_cny, D("100000.0000"))
+        self.assertEqual(points[-1].net_flow_cny, D("0.0000"))
+
+
+class BasketTests(unittest.TestCase):
+    def _open(self, body, kind="paper"):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def atomic(_portfolio_id):
+            yield
+
+        fx = market.FxRates(usd_cny=D("7.2"), hkd_cny=D("0.92"), fetched_at=datetime.now(timezone.utc))
+
+        def resolve(ticker, name=None):
+            text = str(ticker)
+            if text.startswith("00700"):
+                return {"ticker_code": "00700.HK", "name": name or "腾讯", "market_code": "HK", "currency": "HKD"}
+            code = text.split(".", 1)[0]
+            market_code = "HK" if text.endswith(".HK") else "SZ" if text.endswith(".SZ") else "SH"
+            return {"ticker_code": f"{code}.{market_code}", "name": name or code, "market_code": market_code, "currency": "HKD" if market_code == "HK" else "CNY"}
+
+        with patch.object(service, "_portfolio", return_value={"id": 3, "kind": kind}), \
+             patch.object(service, "resolve_security", side_effect=resolve), \
+             patch.object(market, "get_fx_rates", return_value=fx), \
+             patch.object(service, "_buy", return_value={"id": 1}) as bought, \
+             patch.object(service, "_refresh_nav_quietly") as refreshed, \
+             patch.object(service.repo, "atomic_product", atomic):
+            result = service.open_basket("u1", 3, body)
+        return result, bought, refreshed
+
+    def test_ratio_lines_buy_at_computed_shares_and_record_each(self):
+        result, bought, refreshed = self._open({
+            "total": "10000",
+            "lines": [
+                {"ticker_code": "600519.SH", "price": "100", "ratio": "0.4", "basis": "ratio"},
+                {"ticker_code": "00700.HK", "price": "400", "ratio": "0.6", "basis": "ratio"},
+            ],
+        })
+        self.assertEqual(result, {"ok": True, "count": 2, "cash_cny": "0.00"})
+        first, second = (call.args[2] for call in bought.call_args_list)
+        self.assertEqual(first["shares"], "40.0000")
+        self.assertEqual(first["note"], "组合建仓")
+        self.assertEqual(first["target_allocation_pct"], "40.00")
+        # 10000 * 0.6 / 0.92 / 400
+        self.assertEqual(second["shares"], "16.3043")
+        self.assertEqual(second["ticker_code"], "00700.HK")
+        refreshed.assert_called_once_with(3)
+
+    def test_share_lines_imply_ratios_and_keep_the_entered_quantity(self):
+        result, bought, _refreshed = self._open({
+            "total": "1000",
+            "lines": [
+                {"ticker_code": "600519.SH", "price": "10", "shares": "40", "basis": "shares"},
+                {"ticker_code": "000858.SZ", "price": "20", "shares": "30", "basis": "shares"},
+            ],
+        })
+        self.assertEqual(result["count"], 2)
+        bodies = [call.args[2] for call in bought.call_args_list]
+        self.assertEqual([item["shares"] for item in bodies], ["40", "30"])
+        self.assertEqual([item["note"] for item in bodies], ["组合建仓", "组合建仓"])
+
+    def test_ratio_gap_is_parked_in_cash_either_sign(self):
+        with patch.object(service, "_record_basket_cash") as cash:
+            short, _bought, _refreshed = self._open({
+                "total": "1000",
+                "lines": [
+                    {"ticker_code": "600519.SH", "price": "10", "ratio": "0.4"},
+                    {"ticker_code": "00700.HK", "price": "400", "ratio": "0.4"},
+                ],
+            })
+            self.assertEqual(short["cash_cny"], "200.00")
+            over, _bought, _refreshed = self._open({
+                "total": "1000",
+                "lines": [{"ticker_code": "600519.SH", "price": "10", "ratio": "1.2"}],
+            })
+            self.assertEqual(over["cash_cny"], "-200.00")
+        self.assertEqual([call.args[1] for call in cash.call_args_list], [D("200.00"), D("-200.00")])
+
+    def test_rejects_real_portfolios(self):
+        with self.assertRaises(service.PortfolioError) as kind_error:
+            self._open({
+                "total": "1000",
+                "lines": [{"ticker_code": "600519.SH", "price": "10", "ratio": "1"}],
+            }, kind="holding")
+        self.assertIn("模拟仓", str(kind_error.exception))
+
 
 class EndpointTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -722,11 +893,11 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
              patch.object(service, "create_portfolio", return_value={"id": 2, "name": "B"}) as created:
             async with await self._client() as client:
                 response = await client.get("/api/portfolio/portfolios", headers={"Authorization": f"Bearer {account_jwt.issue('u1', 'u1@example.com')}"})
-                self.assertEqual(response.json(), {"portfolios": [{"id": 1, "name": "A"}]})
-                response = await client.post("/api/portfolio/portfolios", headers={"Authorization": f"Bearer {account_jwt.issue('u1', 'u1@example.com')}"}, json={"name": "B"})
+                self.assertEqual(response.json(), {"kind": "holding", "portfolios": [{"id": 1, "name": "A"}]})
+                response = await client.post("/api/portfolio/portfolios", headers={"Authorization": f"Bearer {account_jwt.issue('u1', 'u1@example.com')}"}, json={"name": "B", "kind": "paper"})
                 self.assertEqual(response.json()["id"], 2)
-        listed.assert_called_once_with("u1")
-        created.assert_called_once_with("u1", "B")
+        listed.assert_called_once_with("u1", "holding")
+        created.assert_called_once_with("u1", "B", "paper")
 
     async def test_service_errors_map_to_status(self):
         with patch.object(service, "rename_portfolio", side_effect=service.PortfolioError("组合不存在。", 404)):
@@ -758,6 +929,231 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ran.json()["status"], "success")
             missing = await client.post("/api/scheduler/tasks/nope/run")
         self.assertEqual(missing.status_code, 404)
+
+    async def test_basket_and_quotes_delegate(self):
+        quote = market.LiveQuote(ticker_code="600519.SH", price=D("1500"), fetched_at=datetime.now(timezone.utc))
+        with patch.object(service, "open_basket", return_value={"ok": True, "count": 1}) as opened, \
+             patch.object(market, "fetch_live_quotes", return_value={"600519.SH": quote}):
+            async with await self._client() as client:
+                response = await client.post(
+                    "/api/portfolio/portfolios/3/basket",
+                    headers={"Authorization": f"Bearer {account_jwt.issue('u1', 'u1@example.com')}"},
+                    json={"total": "1000", "lines": []},
+                )
+                self.assertEqual(response.json(), {"ok": True, "count": 1})
+                quotes = await client.get(
+                    "/api/portfolio/quotes?tickers=600519.SH,CNY.CASH",
+                    headers={"Authorization": f"Bearer {account_jwt.issue('u1', 'u1@example.com')}"},
+                )
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args.args[0], "u1")
+        self.assertEqual(quotes.json()["quotes"], [{"ticker_code": "600519.SH", "currency": "CNY", "price": "1500"}])
+
+    async def test_backtest_routes_delegate(self):
+        with patch.object(backtests, "list_backtests", return_value={"backtests": []}) as listed, \
+             patch.object(backtests, "create_backtest", return_value={"backtest": {"id": 4}}) as created, \
+             patch.object(backtests, "run_backtest", return_value={"backtest": {"id": 4}}) as ran, \
+             patch.object(backtests, "delete_saved", return_value={"ok": True}) as removed:
+            async with await self._client() as client:
+                headers = {"Authorization": f"Bearer {account_jwt.issue('u1', 'u1@example.com')}"}
+                listed_response = await client.get("/api/portfolio/portfolios/3/backtests", headers=headers)
+                created_response = await client.post("/api/portfolio/portfolios/3/backtests", headers=headers, json={"mode": "months", "months": 6})
+                ran_response = await client.get("/api/portfolio/portfolios/3/backtests/4", headers=headers)
+                removed_response = await client.delete("/api/portfolio/portfolios/3/backtests/4", headers=headers)
+        self.assertEqual(listed_response.json(), {"backtests": []})
+        self.assertEqual(created_response.json()["backtest"]["id"], 4)
+        self.assertEqual(ran_response.json()["backtest"]["id"], 4)
+        self.assertEqual(removed_response.json(), {"ok": True})
+        self.assertEqual(listed.call_args.args, ("u1", 3))
+        self.assertEqual(created.call_args.args[0], "u1")
+        self.assertEqual(ran.call_args.args, ("u1", 3, 4))
+        self.assertEqual(removed.call_args.args, ("u1", 3, 4))
+
+
+class BacktestTests(unittest.TestCase):
+    def test_windows(self):
+        today = date(2026, 11, 23)
+        start, end, label = backtests.resolve_window({"mode": "months", "months": 12}, today)
+        self.assertEqual((start, end, label), (date(2025, 11, 23), today, "近12个月"))
+        start, end, label = backtests.resolve_window({"mode": "years", "years": 3}, today)
+        self.assertEqual((start, end, label), (date(2023, 11, 23), today, "近3年"))
+        start, end, label = backtests.resolve_window({"mode": "calendar", "start_year": 2020, "end_year": 2024}, today)
+        self.assertEqual((start, end, label), (date(2020, 1, 1), date(2024, 12, 31), "2020–2024年"))
+        start, end, label = backtests.resolve_window({"mode": "calendar", "start_year": 2026, "end_year": 2026}, today)
+        self.assertEqual((start, end, label), (date(2026, 1, 1), today, "2026年"))
+        self.assertEqual(backtests.default_name("稳健", "近3年"), "稳健 近3年")
+        self.assertEqual(backtests.default_name("稳健", "近3年", "月度"), "稳健 近3年 月度再平衡")
+        with self.assertRaises(backtests.BacktestError):
+            backtests.resolve_window({"mode": "calendar", "start_year": 2024, "end_year": 2020}, today)
+
+    def test_close_history_is_stitched_without_storage(self):
+        def fake(ticker, start, end, timeout=15.0):
+            if start <= date(2020, 6, 1) <= end:
+                return [(date(2020, 6, 1), D("10"))]
+            if start <= date(2021, 8, 2) <= end:
+                return [(date(2021, 8, 2), D("12"))]
+            return []
+
+        with patch.object(market, "fetch_daily_closes", side_effect=fake) as fetch:
+            rows = market.fetch_close_history("510300.SH", date(2020, 1, 1), date(2021, 12, 31))
+        self.assertGreaterEqual(fetch.call_count, 2)
+        self.assertEqual(rows, [(date(2020, 6, 1), D("10")), (date(2021, 8, 2), D("12"))])
+
+    def test_kline_uses_the_next_source_when_tencent_blocks_the_first(self):
+        calls: list[str] = []
+
+        def fake_get(url, params=None, headers=None, timeout=15.0):
+            calls.append(url)
+            request = httpx.Request("GET", url)
+            if url == market._TENCENT_KLINE_URLS[0]:
+                return httpx.Response(501, text="waf", request=request)
+            return httpx.Response(200, json={"code": 0, "data": {"sh511520": {"qfqday": [["2026-11-20", "1", "118.145", "1", "1", "1"]]}}}, request=request)
+
+        with patch.object(market.httpx, "get", side_effect=fake_get):
+            rows = market.fetch_daily_closes("511520.SH", date(2026, 11, 1), date(2026, 11, 23))
+        self.assertEqual(calls[0], market._TENCENT_KLINE_URLS[0])
+        self.assertEqual(calls[1], market._TENCENT_KLINE_URLS[1])
+        self.assertEqual(rows, [(date(2026, 11, 20), D("118.145"))])
+
+    def test_constant_weight_compounds_cash_as_zero(self):
+        legs = [
+            {"ticker_code": "600519.SH", "name": "茅台", "market_code": "SH", "weight": D("0.5")},
+            {"ticker_code": "510300.SH", "name": "沪深300ETF", "market_code": "SH", "weight": D("0.3")},
+        ]
+        histories = {
+            "600519.SH": [(date(2026, 11, 20), D("10")), (date(2026, 11, 21), D("11"))],
+            "510300.SH": [(date(2026, 11, 20), D("4")), (date(2026, 11, 21), D("4"))],
+        }
+        points, actual, count = backtests.build_series(legs, D("0.2"), histories, D("1000"), date(2026, 11, 1), date(2026, 11, 23))
+        self.assertEqual(count, 0)
+        self.assertEqual(actual, date(2026, 11, 20))
+        self.assertEqual(points[0]["nav"], D("1"))
+        self.assertEqual(points[1]["daily_return"], D("0.05"))
+        self.assertEqual(points[1]["nav"], D("1.05"))
+        self.assertEqual(points[1]["total_value_cny"], D("1050"))
+
+    def test_create_uses_current_weights_and_rejects_real_portfolios(self):
+        overview = {"holdings": [
+            {"ticker_code": "600519.SH", "name": "茅台", "market_code": "SH", "shares": "10", "market_value_cny": "800", "target_allocation_pct": "80"},
+            {"ticker_code": "CNY.CASH", "name": "现金", "market_code": "CASH", "shares": "200", "market_value_cny": "200"},
+            {"ticker_code": "X.FUND", "name": "手工基金", "market_code": "FUND", "shares": "1", "market_value_cny": "50"},
+        ]}
+        history = [(date(2026, 11, 20), D("10")), (date(2026, 11, 21), D("11"))]
+        paper = {"id": 8, "owner_id": "u", "name": "模拟一号", "kind": "paper"}
+
+        class Day(date):
+            @classmethod
+            def today(cls):
+                return date(2026, 11, 23)
+
+        with patch.object(backtests, "date", Day), \
+             patch.object(portfolio_repo, "get_portfolio", return_value=paper), \
+             patch.object(service, "holdings_overview", return_value=overview), \
+             patch.object(backtests.market, "fetch_close_history", return_value=history), \
+             patch.object(portfolio_repo, "insert_backtest", return_value={"id": 4, "portfolio_id": 8, "name": "模拟一号 近1个月", "mode": "months", "months": 1, "years": None, "start_year": None, "end_year": None, "created_at": datetime(2026, 11, 23, 6, 0, tzinfo=timezone.utc)}) as inserted:
+            result = backtests.create_backtest("u", 8, {"mode": "months", "months": 1})
+        self.assertEqual(inserted.call_args.args[1]["name"], "模拟一号 近1个月")
+        self.assertEqual(result["summary"]["period_return"], "0.080000")
+        self.assertEqual(result["summary"]["initial_value_cny"], "1000.00")
+        self.assertEqual(result["weights"][0]["weight"], "0.800000")
+        self.assertEqual(result["weights"][1]["kind"], "cash")
+        self.assertIn("手工基金", result["notes"][0])
+        self.assertEqual(result["backtest"]["created_at"], "2026-11-23T06:00:00+00:00")
+        json.dumps(result)
+        stored = json.loads(inserted.call_args.args[1]["result"])
+        self.assertEqual(stored["summary"]["period_return"], "0.080000")
+        self.assertEqual(stored["series"][1]["nav"], "1.08")
+        self.assertNotIn("backtest", stored)
+        with patch.object(portfolio_repo, "get_portfolio", return_value={**paper, "kind": "holding"}):
+            with self.assertRaises(backtests.BacktestError) as error:
+                backtests.create_backtest("u", 8, {"mode": "years", "years": 1})
+        self.assertIn("模拟仓", str(error.exception))
+
+    def test_lot_rounds_half_up_and_monthly_rebalance_changes_shares(self):
+        self.assertEqual(backtests.round_to_lot(D("150"), 100), D("200"))
+        self.assertEqual(backtests.round_to_lot(D("140"), 100), D("100"))
+        self.assertEqual(backtests.round_to_lot(D("50"), 100), D("100"))
+        self.assertEqual(backtests.round_to_lot(D("49"), 100), D("0"))
+        self.assertEqual(backtests.round_to_lot(D("-250"), 100), D("-300"))
+        legs = [{"ticker_code": "600519.SH", "name": "茅台", "market_code": "SH", "weight": D("0.5")}]
+        histories = {"600519.SH": [
+            (date(2026, 1, 30), D("10")),
+            (date(2026, 2, 2), D("20")),
+            (date(2026, 2, 3), D("22")),
+        ]}
+        held, _, held_count = backtests.build_series(
+            legs, D("0.5"), histories, D("20000"), date(2026, 1, 1), date(2026, 2, 3),
+        )
+        tuned, _, tuned_count = backtests.build_series(
+            legs, D("0.5"), histories, D("20000"), date(2026, 1, 1), date(2026, 2, 3),
+            rebalance="month", lot_size=100,
+        )
+        self.assertEqual(held_count, 0)
+        self.assertEqual(held[-1]["total_value_cny"], D("32000"))
+        self.assertEqual(tuned_count, 1)
+        self.assertEqual(tuned[-1]["total_value_cny"], D("31400"))
+
+    def test_rebalance_requires_lot_size(self):
+        with self.assertRaises(backtests.BacktestError):
+            backtests.parse_rebalance({"rebalance": "month"})
+        self.assertEqual(backtests.parse_rebalance({}), (None, None))
+        self.assertEqual(backtests.parse_rebalance({"rebalance": "quarter", "lot_size": 100}), ("quarter", 100))
+
+    def test_saved_result_is_read_without_fetching_quotes(self):
+        paper = {"id": 8, "owner_id": "u", "name": "模拟一号", "kind": "paper"}
+        payload = {
+            "period_label": "近1个月", "window": {"start": "2026-10-23", "end": "2026-11-23", "actual_start": "2026-11-20"},
+            "source": "腾讯行情 · 前复权日K", "weights": [], "summary": {"period_return": "0.080000"},
+            "series": [{"date": "2026-11-20", "nav": "1"}], "notes": ["曲线、统计和说明已保存。再次打开直接读取，不再重新计算。"],
+        }
+        row = {
+            "id": 4, "portfolio_id": 8, "name": "模拟一号 近1个月", "mode": "months", "months": 1,
+            "years": None, "start_year": None, "end_year": None, "rebalance": None, "lot_size": None,
+            "created_at": datetime(2026, 11, 23, 6, 0, tzinfo=timezone.utc), "result": json.dumps(payload, ensure_ascii=False),
+        }
+        with patch.object(portfolio_repo, "get_portfolio", return_value=paper), \
+             patch.object(portfolio_repo, "get_backtest", return_value=row), \
+             patch.object(service, "holdings_overview", side_effect=AssertionError("不应重算")) as overview, \
+             patch.object(backtests.market, "fetch_close_history", side_effect=AssertionError("不应拉行情")) as fetch:
+            result = backtests.run_backtest("u", 8, 4)
+        overview.assert_not_called()
+        fetch.assert_not_called()
+        self.assertEqual(result["summary"]["period_return"], "0.080000")
+        self.assertEqual(result["backtest"]["id"], 4)
+        self.assertEqual(result["series"][0]["nav"], "1")
+        json.dumps(result)
+
+    def test_missing_result_is_computed_once_then_saved(self):
+        overview = {"holdings": [
+            {"ticker_code": "600519.SH", "name": "茅台", "market_code": "SH", "shares": "10", "market_value_cny": "800", "target_allocation_pct": "80"},
+            {"ticker_code": "CNY.CASH", "name": "现金", "market_code": "CASH", "shares": "200", "market_value_cny": "200"},
+        ]}
+        history = [(date(2026, 11, 20), D("10")), (date(2026, 11, 21), D("11"))]
+        paper = {"id": 8, "owner_id": "u", "name": "模拟一号", "kind": "paper"}
+        row = {
+            "id": 4, "portfolio_id": 8, "name": "模拟一号 近1个月", "mode": "months", "months": 1,
+            "years": None, "start_year": None, "end_year": None, "rebalance": None, "lot_size": None,
+            "created_at": "2026-11-23", "result": None,
+        }
+
+        class Day(date):
+            @classmethod
+            def today(cls):
+                return date(2026, 11, 23)
+
+        with patch.object(backtests, "date", Day), \
+             patch.object(portfolio_repo, "get_portfolio", return_value=paper), \
+             patch.object(portfolio_repo, "get_backtest", return_value=row), \
+             patch.object(service, "holdings_overview", return_value=overview), \
+             patch.object(backtests.market, "fetch_close_history", return_value=history) as fetch, \
+             patch.object(portfolio_repo, "save_backtest_result") as saved:
+            result = backtests.run_backtest("u", 8, 4)
+        fetch.assert_called()
+        stored = json.loads(saved.call_args.args[2])
+        self.assertEqual(stored["summary"]["period_return"], "0.080000")
+        self.assertEqual(result["summary"]["period_return"], "0.080000")
+        self.assertEqual(saved.call_args.args[0], 8)
+        self.assertEqual(saved.call_args.args[1], 4)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,12 @@ import security_search_repository as repository
 _MAX_QUERY = 40
 
 
+def lookup_security(ticker_code: str) -> dict | None:
+    """按完整代码取一只证券；不在证券库中时返回 None。"""
+    rows = repository.fetch_by_tickers([ticker_code])
+    return rows[0] if rows else None
+
+
 def search_securities(query: str, limit: int = 8) -> list[dict]:
     text = (query or "").strip()
     if not text:

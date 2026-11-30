@@ -48,8 +48,6 @@ for pkg in (
     "fitz",
     "sqlite_vec",
     "mcp",
-    "feedparser",
-    "qrcode",
     "bs4",
     "tzdata",
 ):
@@ -65,9 +63,11 @@ for pkg in (
 hiddenimports += collect_submodules("announcement_intelligence")
 hiddenimports += collect_submodules("agent_tools")
 hiddenimports += collect_submodules("quant_research")
-hiddenimports += collect_submodules("information")
-for prompt in (BACKEND / 'information' / 'skills').glob('*.md'):
-    datas.append((str(prompt), 'information/skills'))
+# 协作助手的路由和技能在仓库根，打包后按 _MEIPASS/agents、_MEIPASS/skills 读取
+for folder in ("agents", "skills"):
+    source = APPS.parent / folder
+    if source.is_dir():
+        datas.append((str(source), folder))
 # 规则包是数据文件，collect_submodules 不会带上；运行时按包目录读取
 for item in (BACKEND / "announcement_intelligence").iterdir():
     if item.is_file() and item.suffix in {".json", ".yaml", ".yml"}:
@@ -75,10 +75,10 @@ for item in (BACKEND / "announcement_intelligence").iterdir():
 glossary = BACKEND / "data" / "finance_glossary.json"
 if glossary.is_file():
     datas.append((str(glossary), "data"))
-# 外部 Agent skill 模板（相对仓库根 youju-skills/）
-skills = APPS.parent / "youju-skills" / "SKILL.md"
-if skills.is_file():
-    datas.append((str(skills), "youju-skills"))
+# 外部 Agent skill 模板（相对仓库根 youju-skills/，含 WorkBuddy 目录包）
+skills_dir = APPS.parent / "youju-skills"
+if skills_dir.is_dir():
+    datas.append((str(skills_dir), "youju-skills"))
 for name in BACKEND.glob("*.py"):
     if name.name == "__init__.py":
         continue

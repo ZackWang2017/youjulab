@@ -1401,12 +1401,17 @@ export function mountPdf(container: HTMLElement, changed: () => void, hooks: {
     pane.eventBus.on('scalechanging', () => {
       if (active() === pane) controls();
       rememberView();
+      // 缩放后页面变高，标签若停在旧的像素坐标上就会离开当前视野。
+      requestAnimationFrame(() => layoutPaneNotes(pane));
     });
     pane.eventBus.on('pagerendered', ({ error: renderError }: { error?: Error }) => {
       if (renderError) error('PDF 页面渲染失败：' + renderError.message);
       if (pane.id === 'main' && readingDoc && pane.viewer.pdfDocument === readingDoc) showReading(null, true);
     });
     pane.eventBus.on('annotationlayerrendered', ({ source }: { source: { div: HTMLElement } }) => {
+      // 缩放重绘时 pdf.js 会先把批注层藏起来；更新若中途出错，层就一直藏着，高亮还在画布上，标签却没了。
+      const layer = source.div.querySelector<HTMLElement>('.annotationLayer');
+      if (layer) layer.hidden = false;
       void bindAnnotUi(source.div, pane).catch(e => error(String(e)));
       paintLive(source.div, Number(source.div.dataset.pageNumber), pane);
     });
@@ -1586,31 +1591,80 @@ export function mountPdf(container: HTMLElement, changed: () => void, hooks: {
       height: `${(Math.abs(b[1] - a[1]) / viewport.height) * 100}%`,
     };
   }
+  function noteAnchorRatio(note: HTMLElement) {
+    const saved = note.dataset.anchorRatio;
+    if (saved) {
+      const value = Number(saved);
+      if (Number.isFinite(value)) return value;
+    }
+    const raw = note.style.top.trim();
+    if (raw.endsWith('%')) {
+      const value = parseFloat(raw) / 100;
+      if (Number.isFinite(value)) {
+        note.dataset.anchorRatio = String(value);
+        return value;
+      }
+    }
+    const parent = note.offsetParent instanceof HTMLElement ? note.offsetParent : note.parentElement;
+    const height = parent?.clientHeight || 0;
+    if (height > 0 && (note.offsetTop > 0 || raw.endsWith('px'))) {
+      const value = note.offsetTop / height;
+      if (Number.isFinite(value)) {
+        note.dataset.anchorRatio = String(value);
+        return value;
+      }
+    }
+    return null;
+  }
   function layoutNoteBadges(pageDiv: HTMLElement) {
     const notes = [...pageDiv.querySelectorAll<HTMLElement>('.pdf-live-note, .annotationLayer .textAnnotation.pdf-note-badge')];
     if (!notes.length) return;
-    const rows = new Map<number, HTMLElement[]>();
+    const placed: Array<{ note: HTMLElement; ratio: number }> = [];
+    let pending = false;
     for (const note of notes) {
-      const top = Math.round(note.offsetTop / 14) * 14;
-      const row = rows.get(top) || [];
-      row.push(note);
-      rows.set(top, row);
+      const ratio = noteAnchorRatio(note);
+      if (ratio === null) {
+        pending = true;
+        continue;
+      }
+      placed.push({ note, ratio });
+    }
+    const height = pageDiv.clientHeight || pageDiv.offsetHeight || 0;
+    const rows = new Map<number, Array<{ note: HTMLElement; ratio: number }>>();
+    for (const item of placed) {
+      const key = height > 0 ? Math.round((item.ratio * height) / 14) * 14 : Math.round(item.ratio * 1000);
+      const row = rows.get(key) || [];
+      row.push(item);
+      rows.set(key, row);
     }
     for (const row of rows.values()) {
       row.sort((a, b) => {
-        const ax = Number(a.dataset.xref || a.dataset.annotationId?.replace(/R$/, '') || 0);
-        const bx = Number(b.dataset.xref || b.dataset.annotationId?.replace(/R$/, '') || 0);
+        const ax = Number(a.note.dataset.xref || a.note.dataset.annotationId?.replace(/R$/, '') || 0);
+        const bx = Number(b.note.dataset.xref || b.note.dataset.annotationId?.replace(/R$/, '') || 0);
         return ax - bx;
       });
       let left = 8;
-      const top = Math.min(...row.map(note => note.offsetTop));
-      for (const note of row) {
-        const width = Math.max(note.offsetWidth || 0, note.textContent === '问AI' ? 40 : 36);
-        note.style.left = `${left}px`;
-        note.style.top = `${top}px`;
+      const ratio = Math.min(...row.map(item => item.ratio));
+      for (const item of row) {
+        const width = Math.max(item.note.offsetWidth || 0, item.note.textContent === '问AI' ? 40 : 36);
+        item.note.style.left = `${left}px`;
+        item.note.style.top = `${ratio * 100}%`;
         left += width + 4;
       }
     }
+    if (!pending) {
+      delete pageDiv.dataset.noteLayoutWaits;
+      return;
+    }
+    const waits = Number(pageDiv.dataset.noteLayoutWaits || 0);
+    if (waits >= 4) return;
+    pageDiv.dataset.noteLayoutWaits = String(waits + 1);
+    requestAnimationFrame(() => layoutNoteBadges(pageDiv));
+  }
+  function layoutPaneNotes(pane: Pane) {
+    pane.pages.querySelectorAll<HTMLElement>('.page').forEach(page => {
+      if (page.querySelector('.pdf-live-note, .textAnnotation.pdf-note-badge')) layoutNoteBadges(page);
+    });
   }
   function quadsFrom(section: HTMLElement): PixelBox[] {
     const sectionBox = section.getBoundingClientRect();
@@ -2152,8 +2206,12 @@ export function mountPdf(container: HTMLElement, changed: () => void, hooks: {
         const aiAsk = titleOf(id) === 'office-ai-ask' || isAiAskContent(contentsOf(id));
         section.classList.add('pdf-note-badge');
         if (aiAsk) section.classList.add('pdf-ai-badge');
+        // 必须是元素而不是文本节点。缩放时 pdf.js 会读 firstChild.classList，文本节点没有 classList，更新抛错后整层不再显示。
         section.replaceChildren();
-        section.textContent = aiAsk ? '问AI' : '批注';
+        const label = document.createElement('span');
+        label.className = 'pdf-note-label';
+        label.textContent = aiAsk ? '问AI' : '批注';
+        section.append(label);
         section.title = aiAsk ? '查看或继续问 AI' : (pdfAnnotationPreview(contentsOf(id)) || '查看批注');
         section.addEventListener('click', open, true);
         return;

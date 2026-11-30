@@ -373,6 +373,7 @@
 #app:has(.asset-rail) > main > .workspace { grid-column: 1; grid-row: 1; }
 #app:has(.asset-rail) > main > .workspace-split { grid-column: 2; grid-row: 1; }
 #app:has(.asset-rail) > main > aside { grid-column: 3; grid-row: 1; }
+#app.analysis-shell:has(.asset-rail) > main { grid-template-columns: minmax(0, 1fr); }
 
 .asset-rail-brand {
   flex-shrink: 0;
@@ -416,26 +417,57 @@
   scrollbar-width: none;
 }
 
-.asset-rail-library { display: flex; flex-direction: column; min-height: 0; }
+/* 资料库、分析库、交易三个一级菜单共用一个滚动区，展开后放不下就整体滚动。 */
+.asset-rail-groups {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-bottom: 6px;
+}
+.asset-rail-groups::-webkit-scrollbar { display: none; }
+.asset-rail-group { display: flex; flex-direction: column; flex-shrink: 0; }
+/* 二级菜单：白底的一块，接在展开的一级菜单下面 */
+.asset-rail-group > .asset-rail-items {
+  overflow: visible;
+  flex-shrink: 0;
+  padding: 3px 2px;
+  border-radius: 0 0 6px 6px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #c5e0d8;
+}
 .asset-rail-items[hidden] { display: none; }
 .asset-rail-items::-webkit-scrollbar { display: none; }
 .asset-rail-items > button { flex-shrink: 0; }
-.asset-rail button.library-group-toggle:not(#sheet button) {
+.asset-rail-group > .asset-rail-items > button.asset-rail-item:not(#sheet button) { padding-inline: 0; }
+.asset-rail-item.is-two-line span { white-space: normal; text-align: center; }
+/* 一级菜单：主色绿底、白字，和灰侧栏、白底二级菜单拉开。选择器比下面的按钮基础样式更具体，底色才不会被盖掉。 */
+.asset-rail .asset-rail-group > button.asset-rail-item.library-group-toggle:not(#sheet button) {
   position: relative;
   flex-shrink: 0;
-  margin-bottom: 4px;
+  border-radius: 6px;
+  background: #168274;
+  color: #fff;
+  font-weight: 600;
 }
-.asset-rail button.library-group-toggle svg.library-group-caret {
+.asset-rail .asset-rail-group.is-open > button.asset-rail-item.library-group-toggle:not(#sheet button) { border-radius: 6px 6px 0 0; }
+/* 全局的 svg:not(#sheet svg) 会把图标定成 18px，这里带上同样的 :not 才能把小箭头缩回去 */
+.asset-rail button.library-group-toggle svg.library-group-caret:not(#sheet svg) {
   position: absolute;
-  top: 3px;
-  right: -2px;
-  width: 10px;
-  height: 10px;
+  top: 4px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  opacity: .9;
   transition: transform .15s ease;
 }
 .asset-rail button.library-group-toggle[aria-expanded="true"] svg.library-group-caret { transform: rotate(90deg); }
-.asset-rail button.library-group-toggle[aria-expanded="true"]:not(:hover):not(#sheet button) { background: transparent; color: #354047; }
-.asset-rail button.library-group-toggle.is-current:not(#sheet button),
+.asset-rail .asset-rail-group > button.asset-rail-item.library-group-toggle:not(#sheet button):hover { background: #0f6f64; color: #fff; }
+/* 折叠着的一级菜单里有当前页面时，颜色再深一档 */
+.asset-rail .asset-rail-group > button.asset-rail-item.library-group-toggle.is-current:not(#sheet button) { background: #0c574f; color: #fff; }
 .asset-rail button.asset-rail-item[aria-current="page"]:not(#sheet button) { background: #e7f0ee; color: #0f6f64; }
 
 .asset-rail button.asset-rail-item:not(#sheet button),
@@ -474,12 +506,6 @@
   white-space: nowrap;
 }
 
-.asset-rail-tools {
-  flex-shrink: 0;
-  margin-top: auto;
-  padding-bottom: 6px;
-}
-
 .asset-rail button#portfolio-btn:not(#sheet button)[aria-pressed="true"],
 .asset-rail button#information-btn:not(#sheet button)[aria-pressed="true"] {
   background: #e7f0ee;
@@ -492,8 +518,22 @@
   border-top: 1px solid #e1e6e8;
 }
 
+/* 价投和预留入口没有下拉，只显示当前所在的菜单 */
+.workspace-nav .module-current {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.workspace-nav .module-current svg {
+  width: 12px;
+  height: 12px;
+}
+
 .workspace-nav .portfolio-tab > #portfolio-current:not(#sheet button),
-.workspace-nav .information-tab > #information-current:not(#sheet button) {
+.workspace-nav .information-tab > #information-current:not(#sheet button),
+.workspace-nav .module-current {
   min-width: 0;
   max-width: 220px;
   min-height: 28px;
@@ -667,3 +707,19 @@
 .save-conflict-dialog .save-conflict-options span{display:block;min-width:0}
 .save-conflict-dialog .dialog-actions{flex-wrap:wrap;gap:8px}
 .save-conflict-dialog .dialog-actions button{white-space:nowrap}
+.settings-version-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;font-size:13px}
+.settings-version-row>span{width:98px;color:#4e5961}
+.settings-version-row strong{font-size:13px;color:#147c6e}
+.settings-version-row button:not(#sheet button){min-height:28px;padding:3px 8px;font-size:12px;white-space:nowrap}
+.settings-version-row button svg{width:14px;height:14px}
+.settings-version-status{margin:0 0 16px;line-height:1.5}
+.settings-version-status:empty{display:none}
+.workspace-nav .project-group-menu {
+  width: min(390px, calc(100vw - 80px));
+  max-height: min(560px, calc(100dvh - 65px));
+  gap: 4px;
+}
+.project-group-menu .pdf-tree-search { position: sticky; top: 0; z-index: 1; background: #fff; }
+.project-group-menu [data-project-id] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-group-menu .menu-edit svg { width: 14px; height: 14px; }
+.project-group-error { padding: 8px; font-size: 12px; color: #a23434; overflow-wrap: anywhere; }

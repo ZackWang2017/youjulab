@@ -69,6 +69,24 @@ class SqliteStoreTests(unittest.TestCase):
             [("00700.HK", date(2026, 1, 2), Decimal("400"))]
         )
         self.assertEqual(portfolio_repository.latest_close("00700.HK"), (date(2026, 1, 2), Decimal("400")))
+        portfolio_repository.create_portfolio("sqlite-user", "模拟组合", kind="paper")
+        self.assertEqual([item["name"] for item in portfolio_repository.list_portfolios("sqlite-user")], ["测试组合"])
+        self.assertEqual([item["kind"] for item in portfolio_repository.list_portfolios("sqlite-user", "paper")], ["paper"])
+
+    def test_existing_sqlite_portfolios_gain_kind(self) -> None:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "CREATE TABLE portfolios (id INTEGER PRIMARY KEY, owner_id TEXT, name TEXT, "
+                    "base_currency TEXT, created_at TEXT, updated_at TEXT)"
+                )
+                cur.execute(
+                    "INSERT INTO portfolios (owner_id, name, base_currency) VALUES (%s, %s, %s)",
+                    ("sqlite-user", "旧组合", "CNY"),
+                )
+        rows = portfolio_repository.list_portfolios("sqlite-user")
+        self.assertEqual([item["name"] for item in rows], ["旧组合"])
+        self.assertEqual(rows[0]["kind"], "holding")
 
         run_store = PgRunStore()
         run_store.mark("market.sync", date(2026, 1, 2), "success", "ok")

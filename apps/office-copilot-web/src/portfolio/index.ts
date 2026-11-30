@@ -4,8 +4,9 @@ import { LineChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent, MarkLineComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { EChartsType } from 'echarts/core';
-import { ALL_PORTFOLIOS_NAME, isAllPortfolios, portfolioApi, type Holding, type HoldingAction, type HoldingsOverview, type PortfolioStats } from './api';
-import { openAdjustDialog, openBuyDialog, openDividendDialog, openSchedulerDialog, openTransactionsDialog } from './dialogs';
+import { ALL_PORTFOLIOS_NAME, isAllPortfolios, portfolioApi, type BacktestResult, type BacktestSaved, type Holding, type HoldingAction, type HoldingsOverview, type PortfolioStats } from './api';
+import { backtestHtml, drawBacktestCharts } from './backtest-view';
+import { askPortfolioConfirm, openAdjustDialog, openBacktestDialog, openBatchDialog, openBuyDialog, openDividendDialog, openSchedulerDialog, openTransactionsDialog } from './dialogs';
 import {
   formatClock, formatDate, formatDateTime, formatMoney, formatMoneyWithCurrency, formatPercent, formatPercentPoint, formatShares, signClass, toNumber,
 } from './format';
@@ -13,7 +14,7 @@ import './style.css';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, MarkLineComponent, CanvasRenderer]);
 
-export type PortfolioView = 'holdings' | 'stats';
+export type PortfolioView = 'holdings' | 'stats' | 'backtest';
 
 const esc = (value: string) => value.replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]!));
 
@@ -42,13 +43,32 @@ export interface PortfolioController {
   destroy(): void;
 }
 
-export function mountPortfolio(section: HTMLElement, onError: (error: unknown) => void): PortfolioController {
+export interface PortfolioMountOptions {
+  /** 持仓才有「全部持仓统计」；模拟仓没有。 */
+  aggregate: boolean;
+  /** 界面上对一个组合的叫法。 */
+  noun: string;
+  /** 模拟仓一次买入多只。真实持仓不提供。 */
+  batchOpen?: boolean;
+  /** 模拟仓在净值统计之后提供回测。 */
+  backtest?: boolean;
+}
+
+export function mountPortfolio(
+  section: HTMLElement,
+  onError: (error: unknown) => void,
+  options: PortfolioMountOptions = { aggregate: true, noun: '投资组合' },
+): PortfolioController {
   section.innerHTML = '<div class="portfolio-shell" data-shell></div>';
   const shell = section.querySelector<HTMLElement>('[data-shell]')!;
   let portfolioId: number | null = null;
   let view: PortfolioView = 'holdings';
   let overview: HoldingsOverview | null = null;
   let stats: PortfolioStats | null = null;
+  let backtests: BacktestSaved[] = [];
+  let backtestId: number | null = null;
+  let backtestResult: BacktestResult | null = null;
+  let computingBacktest = false;
   let loading = false;
   let charts: EChartsType[] = [];
   let seq = 0;
@@ -69,14 +89,22 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
     loading = true;
     render();
     try {
-      if (view === 'holdings') overview = await portfolioApi.holdings(portfolioId);
+      if (view === 'backtest' && options.backtest) {
+        backtests = await portfolioApi.backtests(portfolioId);
+        if (!backtests.some(item => item.id === backtestId)) backtestId = backtests[0]?.id ?? null;
+        backtestResult = backtestId === null ? null : await portfolioApi.backtest(portfolioId, backtestId);
+      } else if (view === 'holdings') overview = await portfolioApi.holdings(portfolioId);
       else {
         const [s, o] = await Promise.all([portfolioApi.stats(portfolioId), portfolioApi.holdings(portfolioId, false)]);
         stats = s;
         overview = o;
       }
     } catch (error) {
-      if (current === seq) onError(error);
+      if (current === seq) {
+        if (view === 'backtest') backtestResult = null;
+        const missing = error instanceof Error && /404/.test(error.message);
+        onError(missing ? new Error('远程服务还没有回测接口，请重启 mcp-server 后再试。') : error);
+      }
     } finally {
       if (current === seq) { loading = false; render(); }
     }
@@ -85,18 +113,22 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
   function render() {
     disposeCharts();
     if (portfolioId === null) {
-      shell.innerHTML = `<div class="portfolio-empty"><i data-lucide="briefcase-business"></i><h2>还没有投资组合</h2><p>在上方「投资组合」下拉菜单里新建一个组合，然后记录买入与现金进出。有了组合之后，下拉菜单里会出现「${ALL_PORTFOLIOS_NAME}」。</p></div>`;
+      const hint = options.aggregate
+        ? `在上方「${options.noun}」下拉菜单里新建一个组合，然后记录买入与现金进出。有了组合之后，下拉菜单里会出现「${ALL_PORTFOLIOS_NAME}」。`
+        : `在上方「${options.noun}」下拉菜单里新建一个组合，然后记录买入与现金进出。`;
+      shell.innerHTML = `<div class="portfolio-empty"><i data-lucide="${options.aggregate ? 'briefcase-business' : 'flask-conical'}"></i><h2>还没有${options.noun}</h2><p>${hint}</p></div>`;
       createIcons({ icons });
       return;
     }
-    shell.innerHTML = view === 'holdings' ? holdingsHtml() : statsHtml();
+    shell.innerHTML = view === 'holdings' ? holdingsHtml() : view === 'backtest' && options.backtest ? backtestHtml(backtests, backtestId, backtestResult, loading, computingBacktest) : statsHtml();
     createIcons({ icons });
     bind();
     if (view === 'stats' && stats) drawCharts();
+    if (view === 'backtest' && backtestResult) drawBacktestCharts(shell, backtestResult, charts);
   }
 
   /** 全部持仓统计：跨组合聚合、只读，不能买卖。 */
-  const aggregate = () => isAllPortfolios(portfolioId);
+  const aggregate = () => options.aggregate && isAllPortfolios(portfolioId);
 
   function aggregateNote() {
     const p = overview?.portfolio ?? stats?.portfolio;
@@ -116,6 +148,7 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
         ${all ? '' : '<button type="button" data-tx title="查看组合全部流水"><i data-lucide="receipt-text"></i>流水</button>'}
         <button type="button" data-tasks title="收盘后计划任务"><i data-lucide="clock"></i>计划任务</button>
         <button type="button" data-refresh ${loading ? 'disabled' : ''}><i data-lucide="refresh-ccw" class="${loading ? 'is-spinning' : ''}"></i>刷新行情</button>
+        ${all || !options.batchOpen ? '' : '<button type="button" data-batch title="按总金额和比例一次买入多只证券"><i data-lucide="layers"></i>组合建仓</button>'}
         ${all ? '' : '<button type="button" class="primary" data-buy><i data-lucide="plus"></i>买入 / 存入</button>'}
       </div>
     </header>`;
@@ -123,7 +156,7 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
     if (!rows.length) {
       return all
         ? `${head}<div class="portfolio-state"><p>所有组合都还没有持仓</p></div>`
-        : `${head}<div class="portfolio-state"><p>暂无持仓</p><button type="button" data-buy><i data-lucide="plus"></i>新增买入 / 存入现金</button></div>`;
+        : `${head}<div class="portfolio-state"><p>暂无持仓</p><div class="portfolio-head-actions">${options.batchOpen ? '<button type="button" data-batch><i data-lucide="layers"></i>组合建仓</button>' : ''}<button type="button" data-buy><i data-lucide="plus"></i>新增买入 / 存入现金</button></div></div>`;
     }
     const body = rows.map(h => holdingRow(h, all)).join('');
     const dayChange = summary?.total_change_cny ?? null;
@@ -207,6 +240,11 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
     const hasSeries = stats.series.length > 0;
     const growth = toNumber(nav.growth_rate);
     const xirrNow = toNumber(stats.xirr.current);
+    const xirrAnnualized = stats.xirr.annualized !== false;
+    const xirrTitle = xirrAnnualized ? 'XIRR 年化收益' : '持有期收益';
+    const xirrNote = xirrAnnualized
+      ? `截至 ${formatDate(stats.xirr.as_of)}（按实时市值）`
+      : `截至 ${formatDate(stats.xirr.as_of)} · 持有 ${stats.xirr.span_days ?? 0} 天，未满一年不年化`;
     const ytdGrowth = toNumber(nav.ytd_growth_rate);
     const yearLabel = `${stats.year} 年`;
     const yearStartLabel = nav.ytd_since_inception ? '年初净值 <small>建仓日</small>' : `年初净值${nav.year_start_date ? ` <small>${formatDate(nav.year_start_date)}</small>` : ''}`;
@@ -262,9 +300,9 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
         <div class="portfolio-chart portfolio-chart-medium" data-chart="value">${hasSeries ? '' : '<p class="portfolio-hint">暂无数据</p>'}</div>
       </section>
       <section class="portfolio-card portfolio-card-xirr">
-        <div class="portfolio-card-title"><i data-lucide="trending-up"></i>XIRR 年化收益</div>
-        <div class="portfolio-nav-main"><span class="portfolio-big ${signClass(xirrNow)}">${xirrNow === null ? '—' : formatPercent(xirrNow, 2, true)}</span><span class="portfolio-muted">截至 ${formatDate(stats.xirr.as_of)}（按实时市值）</span></div>
-        <div class="portfolio-chart portfolio-chart-small" data-chart="xirr">${hasSeries ? '' : '<p class="portfolio-hint">持有满 7 天后开始显示 XIRR 曲线</p>'}</div>
+        <div class="portfolio-card-title"><i data-lucide="trending-up"></i>${xirrTitle}</div>
+        <div class="portfolio-nav-main"><span class="portfolio-big ${signClass(xirrNow)}">${xirrNow === null ? '—' : formatPercent(xirrNow, 2, true)}</span><span class="portfolio-muted">${xirrNote}</span></div>
+        <div class="portfolio-chart portfolio-chart-small" data-chart="xirr">${hasSeries ? '' : '<p class="portfolio-hint">建仓次日起显示收益曲线</p>'}</div>
       </section>
     </div>`;
   }
@@ -358,6 +396,7 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
     }
     const xirrHost = shell.querySelector<HTMLElement>('[data-chart="xirr"]');
     if (xirrHost) {
+      const xirrAnnualized = stats.xirr.annualized !== false;
       const points = stats.series.map(p => toNumber(p.xirr));
       if (points.some(v => v !== null)) {
         const chart = echarts.init(xirrHost);
@@ -367,13 +406,13 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
           xAxis: { type: 'category', data: dates, boundaryGap: false, axisLabel: { color: '#78858d', fontSize: 11 }, axisLine: { lineStyle: { color: '#dfe4e7' } } },
           yAxis: { type: 'value', scale: true, axisLabel: { color: '#78858d', fontSize: 11, formatter: (v: number) => `${(v * 100).toFixed(0)}%` }, splitLine: { lineStyle: { color: '#eef1f3' } } },
           series: [{
-            type: 'line', name: 'XIRR', data: points, smooth: true, showSymbol: false, connectNulls: true, lineStyle: { width: 2, color: '#2f6fed' },
+            type: 'line', name: xirrAnnualized ? 'XIRR' : '区间收益', data: points, smooth: true, showSymbol: false, connectNulls: true, lineStyle: { width: 2, color: '#2f6fed' },
             markLine: { silent: true, symbol: 'none', lineStyle: { color: '#b9c2c7', type: 'dashed' }, label: { show: false }, data: [{ yAxis: 0 }] },
           }],
         });
         charts.push(chart);
       } else {
-        xirrHost.innerHTML = '<p class="portfolio-hint">持有满 7 天后开始显示 XIRR 曲线</p>';
+        xirrHost.innerHTML = '<p class="portfolio-hint">建仓次日起显示收益曲线</p>';
       }
     }
   }
@@ -384,10 +423,56 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
     const all = aggregate();
     if (!all) {
       shell.querySelectorAll<HTMLButtonElement>('[data-buy]').forEach(button => {
-        button.onclick = async () => { if (await openBuyDialog(pid, cashBalances())) await load(); };
+        button.onclick = async () => { if (await openBuyDialog(pid, cashBalances(), overview?.fx)) await load(); };
+      });
+      shell.querySelectorAll<HTMLButtonElement>('[data-batch]').forEach(button => {
+        button.onclick = async () => { if (await openBatchDialog(pid, overview?.fx)) await load(); };
       });
       shell.querySelector<HTMLButtonElement>('[data-tx]')?.addEventListener('click', () => { void openTransactionsDialog(pid); });
     }
+    shell.querySelectorAll<HTMLButtonElement>('[data-backtest-add]').forEach(button => {
+      button.onclick = async () => {
+        const body = await openBacktestDialog();
+        if (!body || portfolioId !== pid) return;
+        const current = ++seq;
+        loading = true;
+        computingBacktest = true;
+        backtestResult = null;
+        render();
+        try {
+          const created = await portfolioApi.createBacktest(pid, body);
+          if (current !== seq) return;
+          backtestId = created.backtest.id;
+          backtestResult = created;
+          backtests = [created.backtest, ...backtests.filter(item => item.id !== created.backtest.id)];
+        } catch (error) {
+          if (current === seq) onError(error);
+        } finally {
+          if (current === seq) { loading = false; computingBacktest = false; render(); }
+        }
+      };
+    });
+    shell.querySelectorAll<HTMLButtonElement>('[data-backtest]').forEach(button => {
+      button.onclick = () => {
+        const id = Number(button.dataset.backtest);
+        if (!id || id === backtestId) return;
+        backtestId = id;
+        void load();
+      };
+    });
+    shell.querySelector<HTMLButtonElement>('[data-backtest-delete]')?.addEventListener('click', async () => {
+      if (backtestId === null) return;
+      const currentItem = backtests.find(item => item.id === backtestId);
+      if (!await askPortfolioConfirm('删除回测', `删除「${currentItem?.name || '这次回测'}」？已保存的曲线和统计会一并删除。`, '删除')) return;
+      try {
+        await portfolioApi.deleteBacktest(pid, backtestId);
+        backtestId = null;
+        backtestResult = null;
+        await load();
+      } catch (error) {
+        onError(error);
+      }
+    });
     shell.querySelector<HTMLButtonElement>('[data-refresh]')?.addEventListener('click', () => { void load(); });
     shell.querySelectorAll<HTMLButtonElement>('[data-tasks]').forEach(button => { button.onclick = () => { void openSchedulerDialog(); }; });
     shell.querySelector<HTMLButtonElement>('[data-refresh-stats]')?.addEventListener('click', async () => {
@@ -432,8 +517,8 @@ export function mountPortfolio(section: HTMLElement, onError: (error: unknown) =
     async show(id, nextView) {
       const changed = id !== portfolioId;
       portfolioId = id;
-      view = nextView;
-      if (changed) { overview = null; stats = null; }
+      view = nextView === 'backtest' && !options.backtest ? 'stats' : nextView;
+      if (changed) { overview = null; stats = null; backtests = []; backtestId = null; backtestResult = null; }
       await load();
     },
     refresh: () => load(),

@@ -30,6 +30,6 @@ describe('research asset creation with an older running backend', () => {
       : {});
     const opened = await openAsset('repaired', false);
     expect(opened.asset.content.type).toBe('financial_accounts');
-    expect(office.json).toHaveBeenCalledWith('/assets/repaired', {});
+    expect(office.json).toHaveBeenCalledWith('/assets/repaired', { cache: 'no-store' });
   });
 });

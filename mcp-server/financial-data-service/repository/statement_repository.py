@@ -6,11 +6,16 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db.connection import get_connection  # noqa: E402
 
+import standard_item_repository  # noqa: E402
+
 
 def fetch_statement_rows(sql: str, params: list[Any]) -> list[dict[str, Any]]:
+    # 财报表的「项目编号」「币种」两列由标准项目模块按需补建，首次读取前先确认。
+    standard_item_repository.ensure_schema()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)

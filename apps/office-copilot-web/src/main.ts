@@ -11,7 +11,7 @@ import { askResearchCreate } from './editors/research/create-dialog';
 import { mountStrategy } from './editors/strategy';
 import { mountCalendar } from './editors/calendar';
 import { mountProjectPlan } from './editors/project-plan';
-import { office, AuthError } from './office-client/client';
+import { clearPdfFileCache, office, AuthError } from './office-client/client';
 import {
   offlineMode, remoteBase, remoteEmail, remoteHealthy, remoteLogin, remoteRegister,
   remoteToken, setOfflineMode, setRemoteBase, setRemoteEmail, setRemoteToken,
@@ -24,18 +24,14 @@ import {
   assetNeedsUnlock, bindLocalAccount, bootstrap, createAsset, createProject, discardSave, flushSave, getAsset, hasUnsavedWork, logout, openAsset, queueSave,
   dismissRecentAsset, loadRecentAssets, lockEncryptedAsset, rememberRevision, renameAsset, renameProject, reorderRecentAssets, retrySave, selectProject, updateAsset, uploadPdf,
   clearFilePassword, setFilePassword, cacheAsset, login as localLogin, hasQueuedSave, knownRevision, resolveSaveConflict,
+  newerAssetRevision, pauseForExternalChange,
   type Asset, type Kind, type Workspace,
 } from './workspace/session';
 import { promptSheetPassword } from './editors/sheet/encryption-dialog';
 import {
   alertSaveError, askSaveConflict, askConfirm, askDiagramCreate, askDocumentCreate, askProjectPlanCreate, askScopedAssetEdit, askSheetCreate, askStrategyCreate, askText,
-  renderAuth, renderChrome, renderNav, type InformationNavState, type InformationNavView, type PortfolioNavState, type PortfolioNavView,
+  renderAuth, renderChrome, renderNav,
 } from './workspace/nav';
-import { mountPortfolio, type PortfolioController } from './portfolio';
-import { ALL_PORTFOLIOS_ID, ALL_PORTFOLIOS_NAME, portfolioApi } from './portfolio/api';
-import { mountInformation, type InformationController } from './information';
-import { informationApi } from './information/api';
-import { closeInformationDialogs, openGroupDialog } from './information/dialogs';
 import { openCalcWindow } from './workspace/calc-window';
 import { showScreenLock } from './workspace/screen-lock';
 import { applyRemoteNotebook, openNotebookWindow, showNotebookLoadError, notebookContainsFocus, saveNotebookNow } from './workspace/notebook-window';
@@ -72,13 +68,6 @@ let assistantThread: { anchor: Context; turns: AssistantTurn[] } | null = null;
 let liveAssistant: LiveAssistant | null = null;
 let sessionController: SessionController | null = null;
 let sessionSummary = '';
-/** 主界面模式：工作区（项目/资产）、持仓管理或资讯。 */
-let appView: 'workspace' | 'portfolio' | 'information' = 'workspace';
-let portfolioController: PortfolioController | null = null;
-const portfolioNav: PortfolioNavState = { active: false, items: [], currentId: null, view: 'holdings' };
-let informationController: InformationController | null = null;
-const informationNav: InformationNavState = { active: false, items: [], currentId: null, view: 'today' };
-
 const ALL_KINDS: Kind[] = ['sheet', 'document', 'pdf', 'strategy', 'mindmap', 'research', 'diagram', 'project_plan', 'calendar'];
 
 function fail(e: unknown) {
@@ -358,20 +347,6 @@ function paintFooterUser() {
 }
 
 function footer() {
-  if (appView === 'portfolio') {
-    const name = portfolioNav.currentId === ALL_PORTFOLIOS_ID && portfolioNav.items.length
-      ? ALL_PORTFOLIOS_NAME
-      : portfolioNav.items.find(item => item.id === portfolioNav.currentId)?.name;
-    $('#footer-surface').textContent = name ? `持仓 · ${name}` : '持仓管理';
-    paintFooterUser();
-    return;
-  }
-  if (appView === 'information') {
-    const name = informationNav.items.find(item => item.id === informationNav.currentId)?.name;
-    $('#footer-surface').textContent = name ? `资讯 · ${name}` : '资讯';
-    paintFooterUser();
-    return;
-  }
   const current = workspace?.selected[surface];
   const label = surface === 'calendar' && current
     ? current.name
@@ -606,7 +581,6 @@ async function showWrittenDocument(id: string, note: string) {
 
 function paintNav() {
   if (!workspace) return;
-  const informationOwner = workspace;
   renderNav(workspace, surface, {
     onSurface: kind => { void switchSurface(kind); },
     onSelectAsset: (kind, id) => { void run(() => chooseAsset(kind, id)); },
@@ -635,74 +609,25 @@ function paintNav() {
     },
     onOpenTodos: openTodosTool,
     onOpenNotebook: openNotebookTool,
-    onOpenPortfolio: () => { void run(() => enterPortfolio()); },
-    onClosePortfolio: () => { if (appView === 'portfolio' || appView === 'information') void run(() => switchSurface(surface)); },
-    onSelectPortfolio: id => { void run(() => showPortfolio(id, portfolioNav.view)); },
-    onPortfolioView: view => { void run(() => showPortfolio(portfolioNav.currentId, view)); },
-    onNewPortfolio: () => { void run(async () => {
-      const name = await askText('新建投资组合', '组合名称，如：A股核心、港股打新');
-      if (!name) return;
-      const created = await portfolioApi.create(name);
-      portfolioNav.items = await portfolioApi.list();
-      await showPortfolio(created.id, 'holdings');
-    }); },
-    onRenamePortfolio: id => { void run(async () => {
-      const item = portfolioNav.items.find(p => p.id === id);
-      if (!item) return;
-      const name = await askText('重命名投资组合', '组合名称', item.name);
-      if (!name || name === item.name) return;
-      await portfolioApi.rename(id, name);
-      portfolioNav.items = await portfolioApi.list();
-      paintNav(); footer();
-    }); },
-    onDeletePortfolio: id => { void run(async () => {
-      const item = portfolioNav.items.find(p => p.id === id);
-      if (!item) return;
-      if (!await askConfirm(`删除投资组合「${item.name}」？其下所有持仓、流水与净值记录都会一并删除。`)) return;
-      await portfolioApi.remove(id);
-      portfolioNav.items = await portfolioApi.list();
-      // 删掉当前组合则切到第一个；若删光了，「全部持仓统计」也不再有意义
-      const next = portfolioNav.currentId === id || !portfolioNav.items.length ? (portfolioNav.items[0]?.id ?? null) : portfolioNav.currentId;
-      await showPortfolio(next, portfolioNav.view);
-    }); },
-    onOpenInformation: () => { void run(() => enterInformation()); },
-    onCloseInformation: () => { if (appView === 'information' || appView === 'portfolio') void run(() => switchSurface(surface)); },
-    onSelectInformation: id => { void run(() => showInformation(id, informationNav.view)); },
-    onInformationView: view => { void run(() => showInformation(informationNav.currentId, view)); },
-    onNewInformation: () => { void run(async () => {
-      const created = await openGroupDialog(informationOwner.project.id);
-      if (!created || workspace !== informationOwner) return;
-      const items = await informationApi.list(informationOwner.project.id);
-      if (workspace !== informationOwner) return;
-      informationNav.items = items;
-      await showInformation(created.id, 'today');
-    }); },
-    onRenameInformation: id => { void run(async () => {
-      const groups = await informationApi.list(informationOwner.project.id);
-      if (workspace !== informationOwner) return;
-      const full = groups.find(group => group.id === id);
-      if (!full || !await openGroupDialog(informationOwner.project.id, full)) return;
-      if (workspace !== informationOwner) return;
-      const items = await informationApi.list(informationOwner.project.id);
-      if (workspace !== informationOwner) return;
-      informationNav.items = items;
-      paintNav(); footer();
-      await informationController?.refresh();
-    }); },
-    onDeleteInformation: id => { void run(async () => {
-      const item = informationNav.items.find(group => group.id === id);
-      if (!item) return;
-      if (!await askConfirm(`删除资讯组「${item.name}」？该组下未收藏的资讯会一并删除。`)) return;
-      if (workspace !== informationOwner) return;
-      await informationApi.remove(id);
-      if (workspace !== informationOwner) return;
-      const items = await informationApi.list(informationOwner.project.id);
-      if (workspace !== informationOwner) return;
-      informationNav.items = items;
-      const next = informationNav.currentId === id ? (informationNav.items[0]?.id ?? null) : informationNav.currentId;
-      await showInformation(next, informationNav.view);
-    }); },
-  }, { ...portfolioNav, active: appView === 'portfolio' }, { ...informationNav, active: appView === 'information' });
+    onOpenPortfolio: () => {},
+    onOpenPaper: () => {},
+    onClosePortfolio: () => {},
+    onSelectPortfolio: () => {},
+    onPortfolioView: () => {},
+    onNewPortfolio: () => {},
+    onRenamePortfolio: () => {},
+    onDeletePortfolio: () => {},
+    onOpenInformation: () => {},
+    onCloseInformation: () => {},
+    onSelectInformation: () => {},
+    onInformationView: () => {},
+    onNewInformation: () => {},
+    onRenameInformation: () => {},
+    onDeleteInformation: () => {},
+    onOpenValuation: () => {},
+    onValuationView: () => {},
+    onOpenPlaceholder: () => {},
+  });
 }
 
 /** 在当前工作区上弹出登录窗。登录成功后会整页重载资产；afterLogin 在重载后再跑（如进入持仓）。 */
@@ -723,127 +648,11 @@ function openRemoteLogin(afterLogin?: () => Promise<void>) {
   bindAuth(afterLogin);
 }
 
-/** 进入持仓管理：隐藏资产编辑器，顶部导航切换为投资组合下拉与功能链接。 */
-async function enterPortfolio() {
-  closeAllMenus();
-  if (offlineMode()) {
-    openRemoteLogin(async () => { await enterPortfolio(); });
-    return;
-  }
-  if (!(await remoteHealthy())) {
-    fail(new RemoteDownError('服务器不可用。'));
-    return;
-  }
-  let items;
-  try {
-    items = await portfolioApi.list();
-  } catch (e) {
-    if (e instanceof RemoteAuthError) {
-      openRemoteLogin(async () => { await enterPortfolio(); });
-      return;
-    }
-    throw e;
-  }
-  portfolioNav.items = items;
-  appView = 'portfolio';
-  persist('office-view', 'portfolio');
-  document.querySelectorAll<HTMLElement>('.surface').forEach(el => { el.hidden = el.id !== 'portfolio'; });
-  if (!portfolioController) portfolioController = mountPortfolio($('#portfolio'), fail);
-  const remembered = Number(saved('office-portfolio-id'));
-  // 「全部持仓统计」只要还有组合就有效；否则回退到记住的 / 第一个组合
-  const valid = (id: number | null) => id !== null && portfolioNav.items.length > 0
-    && (id === ALL_PORTFOLIOS_ID || portfolioNav.items.some(item => item.id === id));
-  const currentId = valid(portfolioNav.currentId) ? portfolioNav.currentId
-    : valid(remembered) ? remembered
-    : (portfolioNav.items[0]?.id ?? null);
-  const view = saved('office-portfolio-view');
-  await showPortfolio(currentId, view === 'stats' ? 'stats' : portfolioNav.view);
-}
-
-async function showPortfolio(id: number | null, view: PortfolioNavView) {
-  portfolioNav.currentId = id;
-  portfolioNav.view = view;
-  persist('office-portfolio-id', id);
-  persist('office-portfolio-view', view);
-  paintNav(); footer();
-  window.dispatchEvent(new Event('resize'));
-  await portfolioController?.show(id, view);
-}
-
-async function enterInformation(requestedId?: number, trackRecent = false) {
-  closeAllMenus();
-  const owner = workspace;
-  if (!owner) return;
-  const items = await informationApi.list(owner.project.id);
-  if (!owner || workspace !== owner) return;
-  informationNav.items = items;
-  appView = 'information';
-  persist('office-view', 'information');
-  document.querySelectorAll<HTMLElement>('.surface').forEach(el => { el.hidden = el.id !== 'information'; });
-  if (!informationController) {
-    informationController = mountInformation($('#information'), fail, {
-      onOpenFavorites: () => {
-        const favorites = informationNav.items.find(item => item.kind === 'favorites');
-        if (favorites) void run(() => showInformation(favorites.id, 'today'));
-      },
-      onView: view => { void run(() => showInformation(informationNav.currentId, view, false)); },
-    });
-  }
-  const remembered = Number(saved(`office-information-id:${workspace.user.id}:${workspace.project.id}`));
-  const valid = (id: number | null) => id !== null && informationNav.items.some(item => item.id === id);
-  const currentId = requestedId !== undefined && valid(requestedId) ? requestedId : valid(informationNav.currentId) ? informationNav.currentId
-    : valid(remembered) ? remembered
-    : (informationNav.items[0]?.id ?? null);
-  const view = saved(`office-information-view:${workspace.user.id}:${workspace.project.id}`);
-  await showInformation(currentId, view === 'review' ? 'review' : 'today', trackRecent);
-}
-
-async function showInformation(id: number | null, view: InformationNavView, trackRecent = true) {
-  if (!workspace) return;
-  const owner = workspace;
-  const group = informationNav.items.find(item => item.id === id);
-  if (group) {
-    const opened = await openAsset(group.asset_id, trackRecent);
-    if (workspace !== owner) return;
-    workspace.selected.information = opened.asset;
-    const listed = await office.json<{ assets: Asset[] }>(`/projects/${owner.project.id}/assets?kind=information`);
-    if (workspace !== owner) return;
-    workspace.assets.information = listed.assets.map(asset => ({
-      ...asset, name: informationNav.items.find(item => item.asset_id === asset.id)?.name || asset.name,
-      information_kind: informationNav.items.find(item => item.asset_id === asset.id)?.kind,
-    }));
-    if (trackRecent) {
-      const recent = await loadRecentAssets(owner.project.id);
-      if (workspace !== owner) return;
-      workspace.recentAssets = recent;
-    }
-  }
-  if (workspace !== owner) return;
-  appView = 'information';
-  surface = 'information';
-  persist('office-view', 'information');
-  persist('office-surface', surface);
-  document.querySelectorAll<HTMLElement>('.surface').forEach(el => { el.hidden = el.id !== 'information'; });
-  informationNav.currentId = id;
-  informationNav.view = view;
-  persist(`office-information-id:${workspace.user.id}:${workspace.project.id}`, id);
-  persist(`office-information-view:${workspace.user.id}:${workspace.project.id}`, view);
-  syncTaskModes();
-  paintNav(); footer();
-  window.dispatchEvent(new Event('resize'));
-  await informationController?.show(id, view);
-}
-
 function closeAllMenus() {
   document.querySelectorAll<HTMLElement>('.menu').forEach(menu => { menu.hidden = true; });
 }
 
 async function switchSurface(kind: Kind) {
-  if (kind === 'information') { await enterInformation(); return; }
-  if (appView === 'portfolio' || appView === 'information') {
-    appView = 'workspace';
-    persist('office-view', 'workspace');
-  }
   if (kind !== surface) resetAssistantThread();
   surface = kind;
   persist('office-surface', kind);
@@ -861,6 +670,46 @@ async function switchSurface(kind: Kind) {
     await restoreLastSession(workspace.selected[kind]!.id, sessionController);
   }
   refresh();
+  if (kind === 'mindmap' || kind === 'document') void checkExternalAssetChange(kind);
+}
+
+const checkingExternalAssets = new Set<string>();
+async function checkExternalAssetChange(kind: 'mindmap' | 'document') {
+  const owner = workspace;
+  const selected = owner?.selected[kind];
+  if (!owner || !selected || !editors || checkingExternalAssets.has(selected.id)) return;
+  checkingExternalAssets.add(selected.id);
+  const stillOpen = () => workspace === owner && surface === kind
+    && owner.selected[kind]?.id === selected.id;
+  try {
+    const remoteRevision = await newerAssetRevision(selected.id);
+    if (remoteRevision === null || !stillOpen()) return;
+    if (pauseForExternalChange(selected.id)) return;
+    await flushSave();
+    if (hasUnsavedWork() || !stillOpen() || knownRevision(selected.id) >= remoteRevision) return;
+    const confirmed = await askConfirm(`「${selected.name}」已在其他会话修改，是否重新加载最新内容？`, '重新加载');
+    if (!confirmed || !stillOpen()) return;
+    await flushSave();
+    if (hasUnsavedWork() || !stillOpen()) return;
+    const currentRequest = beginEditorRequest(kind);
+    const fresh = await office.json<Asset>(`/assets/${selected.id}`, { cache: 'no-store' });
+    if (!currentRequest() || !stillOpen()) return;
+    // Typing while the request was running must still use conflict resolution.
+    if (pauseForExternalChange(selected.id) || hasUnsavedWork()) return;
+    if (fresh.revision <= knownRevision(selected.id)) return;
+    cacheAsset(fresh);
+    owner.selected[kind] = fresh;
+    owner.assets[kind] = owner.assets[kind].map(item => item.id === fresh.id ? fresh : item);
+    await editors![kind].load(fresh);
+    resetAssistantThread();
+    paintNav(); refresh();
+    noteSaved('已加载其他会话内容');
+  } catch (error) {
+    console.warn(`[office] ${kind} 版本检查或重新加载失败`, error);
+    if (stillOpen()) noteSaved('版本检查或重新加载失败，可重新打开文件重试');
+  } finally {
+    checkingExternalAssets.delete(selected.id);
+  }
 }
 
 async function unlockEncryptedSheet(asset: Asset): Promise<Asset> {
@@ -894,7 +743,6 @@ function beginEditorRequest(kind: Kind) {
 }
 
 async function loadEditor(kind: Kind) {
-  if (kind === 'information') return;
   const currentRequest = beginEditorRequest(kind);
   const meta = workspace?.selected[kind];
   if (!editors || !meta) {
@@ -923,15 +771,6 @@ async function loadEditor(kind: Kind) {
 
 async function chooseAsset(kind: Kind, id: string, trackRecent = true) {
   if (!workspace || !editors) return;
-  if (kind === 'information') {
-    const owner = workspace;
-    const groups = await informationApi.list(owner.project.id);
-    if (workspace !== owner) return;
-    const group = groups.find(item => item.asset_id === id);
-    if (!group) throw new Error('资讯组已不存在或不在当前项目中。');
-    await enterInformation(group.id, trackRecent);
-    return;
-  }
   const currentRequest = beginEditorRequest(kind);
   // 已是当前打开的文件：只切到对应工作区，不再重新拉取/装载。
   if (kind !== 'research' && workspace.selected[kind]?.id === id && editors[kind].loadedAssetId?.() === id && !(kind === 'sheet' && assetNeedsUnlock(workspace.selected[kind]))) {
@@ -953,10 +792,16 @@ async function chooseAsset(kind: Kind, id: string, trackRecent = true) {
   const previous = workspace.selected[kind];
   const opened = await openAsset(id, trackRecent);
   if (!currentRequest()) return;
-  if (previous?.id && previous.id !== id) {
+  if (previous?.id && previous.id !== id && previous.kind === 'sheet') {
     const locked = lockEncryptedAsset(previous.id);
-    if (locked && previous.kind === 'sheet') {
-      workspace.assets.sheet = workspace.assets.sheet.map(item => item.id === locked.id ? { ...item, encrypted: true } : item);
+    // 未加密的表也会留在缓存里。只有真正加密的表才显示锁，并丢掉列表里的明文。
+    if (locked?.encrypted) {
+      workspace.assets.sheet = workspace.assets.sheet.map(item => {
+        if (item.id !== locked.id) return item;
+        const meta: Asset = { ...item, encrypted: true, locked: true };
+        delete meta.content;
+        return meta;
+      });
     }
   }
   const asset = kind === 'sheet' ? await unlockEncryptedSheet(opened.asset) : opened.asset;
@@ -1034,12 +879,6 @@ async function closeRecentAsset(id: string) {
 
 async function addAsset(kind: Kind) {
   if (!workspace) return;
-  if (kind === 'information') {
-    const owner = workspace;
-    const created = await openGroupDialog(owner.project.id);
-    if (created && workspace === owner) await enterInformation(created.id, true);
-    return;
-  }
   if (kind === 'pdf') {
     document.querySelector<HTMLInputElement>('#pdf-file-input')?.click();
     return;
@@ -1072,20 +911,6 @@ async function addAsset(kind: Kind) {
 }
 
 async function deleteAsset(kind: Kind, id: string) {
-  if (kind === 'information' && workspace) {
-    const owner = workspace;
-    const group = (await informationApi.list(owner.project.id)).find(item => item.asset_id === id);
-    if (!group || workspace !== owner) return;
-    if (!await askConfirm(`删除资讯组「${group.name}」？`)) return;
-    if (workspace !== owner) return;
-    await informationApi.remove(group.id);
-    const recent = await loadRecentAssets(owner.project.id);
-    if (workspace !== owner) return;
-    workspace.recentAssets = recent;
-    workspace.selected.information = null;
-    await enterInformation(undefined, false);
-    return;
-  }
   if (!workspace || !editors || (kind !== 'document' && kind !== 'strategy' && kind !== 'diagram')) return;
   const current = workspace.assets[kind].find(item => item.id === id);
   if (!current) return;
@@ -1176,18 +1001,6 @@ async function deletePdf(id: string) {
 
 async function editAsset(kind: Kind, id: string) {
   if (!workspace) return;
-  if (kind === 'information') {
-    const owner = workspace;
-    const group = (await informationApi.list(owner.project.id)).find(item => item.asset_id === id);
-    if (!group || group.kind === 'favorites' || workspace !== owner) return;
-    const edited = await openGroupDialog(owner.project.id, group);
-    if (!edited || workspace !== owner) return;
-    const recent = await loadRecentAssets(owner.project.id);
-    if (workspace !== owner) return;
-    workspace.recentAssets = recent;
-    await enterInformation(edited.id, false);
-    return;
-  }
   const current = workspace.assets[kind].find(item => item.id === id);
   if (!current) return;
   const currentVisibility = current.placement === 'user' ? 'user' as const : 'project' as const;
@@ -1208,6 +1021,7 @@ async function editAsset(kind: Kind, id: string) {
     if (!name || name === current.name) return;
     updated = await renameAsset(id, name);
   }
+  workspace.recentAssets = workspace.recentAssets.map(item => item.id === id ? { ...item, name: updated.name } : item);
   workspace.assets[kind] = workspace.assets[kind].map(item => item.id === id ? { ...item, ...updated } : item);
   if (workspace.selected[kind]?.id === id) workspace.selected[kind] = { ...workspace.selected[kind]!, ...updated };
   // 改为「我可见」后仍在当前项目列表；改为「项目可见」且绑到其他项目时，可能离开当前列表
@@ -1266,11 +1080,15 @@ async function savePdfAnnot(path: string, init: RequestInit) {
   if (!workspace?.selected.pdf) return;
   const uploaded = await office.json<Asset & { annot?: { xref: number; mark_xref?: number }; deleted?: number[] }>(path, init);
   const { annot, deleted, ...asset } = uploaded;
-  rememberRevision(asset.id, asset.revision);
-  workspace.selected.pdf = { ...workspace.selected.pdf, ...asset };
-  workspace.assets.pdf = workspace.assets.pdf.map(item => item.id === asset.id ? { ...item, ...asset } : item);
+  const current = workspace.selected.pdf;
+  const next = { ...current, ...asset, content: asset.content ?? current.content };
+  // 批注写在 PDF 文件里。丢掉打开时的旧字节，并记下新版本，切走再回来才会读到这份文件。
+  clearPdfFileCache(next.id);
+  cacheAsset(next);
+  workspace.selected.pdf = next;
+  workspace.assets.pdf = workspace.assets.pdf.map(item => item.id === next.id ? { ...item, revision: next.revision, size: next.size, updated_at: next.updated_at } : item);
   window.dispatchEvent(new CustomEvent('office-saved'));
-  return { annot, deleted, revision: asset.revision };
+  return { annot, deleted, revision: next.revision };
 }
 
 function migrateLegacy(_ws: Workspace) {
@@ -1368,7 +1186,7 @@ async function openAssetFromIndex(assetId: string) {
   });
 }
 
-const KINDS_OPENABLE = new Set<Kind>(['sheet', 'document', 'pdf', 'strategy', 'mindmap', 'research', 'diagram', 'project_plan', 'calendar', 'information']);
+const KINDS_OPENABLE = new Set<Kind>(['sheet', 'document', 'pdf', 'strategy', 'mindmap', 'research', 'diagram', 'project_plan', 'calendar']);
 
 function bindWorkspace() {
   ready = true;
@@ -1380,12 +1198,6 @@ function bindWorkspace() {
   intentEditor = attachIntentEditor($('#intent'));
   intentEditor.setPlaceholder('请输入您的任务描述');
   editors = {
-    information: {
-      context: () => null, anchor: () => null,
-      apply: () => {}, undo: () => {}, export: () => {},
-      load: async asset => { if (asset.id) await chooseAsset('information', asset.id, false); },
-      loadedAssetId: () => workspace?.selected.information?.id || '',
-    },
     sheet: mountSheet($('#sheet'), refresh, (id, content) => queueSave(id, content), id => {
       const asset = workspace?.selected.sheet;
       if (!workspace || asset?.id !== id) return undefined;
@@ -2022,12 +1834,6 @@ function bindAuth(afterLogin?: () => Promise<void>) {
 }
 
 async function boot(options?: { forceAuth?: boolean }) {
-  informationController?.destroy();
-  closeInformationDialogs();
-  informationController = null;
-  informationNav.items = [];
-  informationNav.currentId = null;
-  informationNav.view = 'today';
   ready = false;
   editors = null;
   workspace = null;
@@ -2083,12 +1889,8 @@ async function boot(options?: { forceAuth?: boolean }) {
   createIcons({ icons });
   bindWorkspace();
   const last = saved('office-surface');
-  const lastView = saved('office-view');
   const lastSurface = ALL_KINDS.includes(last as Kind) ? last as Kind : 'sheet';
   await switchSurface(lastSurface);
-  // 离线进入时不自动打开远程页面，避免一启动就弹登录窗。
-  if (!offlineMode() && saved('office-view') === 'portfolio') await enterPortfolio().catch(fail);
-  if (lastView === 'information') await enterInformation().catch(fail);
   await Promise.all(ALL_KINDS.map(kind => loadEditor(kind).catch(fail)));
   if (sessionController && isStructuredAssistant() && workspace?.selected[surface]) {
     await sessionController.refreshList();

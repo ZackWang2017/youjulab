@@ -8,8 +8,8 @@ from collections.abc import AsyncIterator
 import httpx
 import yaml
 
-from config import ROOT
 from model_runtime import model_api_key, model_base_url, model_configuration_error, model_configured, model_name
+from skills import skill_template_path
 from office_context import OfficeContext, selection_has_content
 from office_patch import aim_sheet_write, create_patch
 
@@ -263,10 +263,17 @@ def _fit_chat_budget(
     return fitted, kept, meta
 
 
+def _optional_text(rel: str) -> str:
+    try:
+        return skill_template_path(rel).read_text()
+    except FileNotFoundError:
+        return ""
+
+
 def registry(surface: str, task: str = "explain", *, chat_mode: bool = False) -> tuple[str, str]:
     if task not in STREAM_HINT:
         raise ValueError("未知任务。")
-    router = yaml.safe_load((ROOT / "agents/office-copilot.agent.yaml").read_text())
+    router = yaml.safe_load(skill_template_path("agents/office-copilot.agent.yaml").read_text())
     routes = router["routes"][surface]
     if isinstance(routes, dict):
         if task not in routes:
@@ -274,19 +281,16 @@ def registry(surface: str, task: str = "explain", *, chat_mode: bool = False) ->
         filename = routes[task]
     else:
         filename = routes
-    agent = yaml.safe_load((ROOT / "agents" / filename).read_text())
-    skill = (ROOT / "skills" / agent["skill"] / "SKILL.md").read_text()
-    contract = (ROOT / "skills/common/contracts.md").read_text()
+    agent = yaml.safe_load(skill_template_path(f"agents/{filename}").read_text())
+    skill = skill_template_path(f"skills/{agent['skill']}/SKILL.md").read_text()
+    contract = skill_template_path("skills/common/contracts.md").read_text()
     parts = [router["instructions"], skill]
     # 表格选区解释：内联特征描述 skill（均值/中位/环比/趋势）
     if surface == "sheet" and task == "explain":
-        features = ROOT / "skills/spreadsheet-features/SKILL.md"
-        if features.is_file():
-            parts.append(features.read_text())
-        if chat_mode:
-            chat = ROOT / "skills/spreadsheet-chat/SKILL.md"
-            if chat.is_file():
-                parts.append(chat.read_text())
+        for rel in ("skills/spreadsheet-features/SKILL.md", "skills/spreadsheet-chat/SKILL.md" if chat_mode else ""):
+            text = _optional_text(rel) if rel else ""
+            if text:
+                parts.append(text)
     parts.append(contract)
     if chat_mode:
         parts.append(MINDMAP_CHAT_HINT if surface == "mindmap" else CHAT_HINT)

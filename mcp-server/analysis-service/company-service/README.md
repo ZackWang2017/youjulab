@@ -1,0 +1,25 @@
+# Company Analysis
+
+- `valuation-tang-service/`: existing Tang indicator analysis. REST `/api/analysis/tang/*` and tables `valuation_tang_*` are retained; no data migration.
+- `operation-service/`: historical statements, deterministic Tencent/Moutai models, manual or sourced institutional forecasts, immutable versions and comparison data. REST `/api/analysis/company/operations`.
+- Each service keeps repository/service/endpoints layers. Root `skills/analysis-service/company-service/<service>` mirrors this tree. Future company skills follow this layout.
+
+Operation tables are lazily initialized by the remote service in the configured PostgreSQL database. Research belongs to JWT `sub`, not the desktop Office project. Historical statements use the existing financial-data service and standard-item templates. This release creates A/H calendar-year analyses; US fiscal calendars and vendor single-quarter semantics are not yet supported.
+
+Model parameters and output amounts are yuan. All parameters must be supplied, including explicitly assumed zeros. Tencent uses segment revenue growth; Moutai uses sales volume and realised ex-tax prices plus other business. Model operating profit is a research subtotal, not assumed equal to every market's reported operating-profit definition. No code generation or arbitrary code execution.
+
+Actual data stays in statement snapshots; forecast snapshots are append-only and preserve parameters, model version, source and assumptions. Commits check the analysis revision and recompute model outputs. Refreshing actuals retains every forecast. Missing source fields stay missing. Quarter flows are YTD differences; balance-sheet figures are point-in-time. Model segment history is not fabricated from consolidated reports.
+
+Local Office backend only orchestrates authenticated AI calls using current user model settings. Institutional extraction reads a user-supplied public URL or pasted text; it is not a general paid-research search engine. Source, forecast period, currency and accounting basis require user confirmation. Numbers and yuan conversion must have verbatim evidence. No source means no extraction.
+
+After deploying code, restart mcp-server manually. Do not initialize production databases or start services as part of unit testing.
+
+Statement display supports amount, YoY and QoQ. `company_operation_comparisons` persists versioned derived projections keyed by user, analysis, forecast version and analysis revision. Quarter YoY uses the same prior-year quarter; QoQ uses the immediately preceding quarter including year boundaries. Annual YoY compares full years; annual QoQ is inapplicable. Non-positive or missing baselines have no percentage, with an explanatory note. Hidden comparison baselines are retained when historical quarters are not displayed. Projections are regenerated after refresh/forecast commits without modifying original forecast snapshots; older analyses calculate available comparisons lazily and gain hidden baselines after a statement refresh.
+
+`company_operation_dismissed_notes` persists per-user, per-analysis message hashes. POST `/{id}/dismiss-notes` with `{notes:[...]}` acknowledges visible messages; identical messages stay hidden across reloads and refresh timestamps, while changed messages remain visible. Both derived tables are initialized with the service schema on first use.
+
+Company report customization is stored in `company_operation_report_profiles`, scoped by JWT owner and ticker, and shared only among that user's forecast records for the same company. Market standard templates and raw statement snapshots remain unchanged. GET exposes stable row IDs, `original_name`, `source_type` (`standard`, `model`, `company`) and `hidden` plus `report_revision`. Custom IDs are server-generated `C` + UUID hex; they are never reused or accepted from clients on creation. Display renames never change IDs, target mappings, source data, or historical forecast snapshots.
+
+POST `/{id}/report-items` accepts `{revision, report_revision, updates:[{id,name?,hidden?}], additions:[{name,category}]}`. Existing IDs, types, and report categories are immutable. Categories are the three existing financial statements. Deleting a row sets a tombstone (`hidden`), preserving existing calculation references and allowing restoration; new manual/institution forecasts cannot target deleted rows. Deterministic models continue computing their fixed ID targets even if hidden. New company rows are available for manual forecasts and sourced institutional extraction, initially with no fabricated actual values. Formula editing or arbitrary code execution is not introduced.
+
+Saving a profile uses optimistic concurrency and atomically increments revisions of all affected records, invalidating old previews and comparison projections. Refresh rebuilds raw statements and reapplies the profile, including private company rows and deletion state. Profiles survive removal of individual forecast records. Names are limited to 128 characters, and each company can allocate 200 private IDs including tombstones.
