@@ -73,6 +73,9 @@ for _layer in (
     "analysis-service/company-service/operation-service/repository",
     "analysis-service/company-service/operation-service/service",
     "analysis-service/company-service/operation-service/endpoints",
+    "analysis-service/allocation-service/repository",
+    "analysis-service/allocation-service/service",
+    "analysis-service/allocation-service/endpoints",
     "embedding-service/service",
     "embedding-service/endpoints",
     "assistant-service",
@@ -95,6 +98,7 @@ import portfolio_endpoint  # noqa: E402
 import information_endpoint  # noqa: E402
 import valuation_tang_endpoint  # noqa: E402
 import company_operation_endpoint  # noqa: E402
+import allocation_endpoint  # noqa: E402
 from access_token import bearer_matches, bearer_token  # noqa: E402
 from account_jwt import reset_claims, set_claims, verify  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
@@ -225,6 +229,7 @@ def _run_http() -> None:
     information_endpoint.register_routes(app, _CORS)
     valuation_tang_endpoint.register_routes(app, _CORS)
     company_operation_endpoint.register_routes(app, _CORS)
+    allocation_endpoint.register_routes(app, _CORS)
     portfolio_endpoint.mount_scheduler(app)
     import account_endpoint  # noqa: E402
     import embedding_endpoint  # noqa: E402
